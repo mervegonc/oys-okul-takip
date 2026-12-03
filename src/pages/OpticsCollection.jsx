@@ -17,6 +17,22 @@ const OpticsCollection = () => {
   const [availableGrades, setAvailableGrades] = useState([]);
   const [gradeBreakdownMap, setGradeBreakdownMap] = useState({});
 
+  const compareNumericGrade = (a, b) => {
+    const numA = Number(String(a).replace(/\D/g, ''));
+    const numB = Number(String(b).replace(/\D/g, ''));
+    if (!Number.isNaN(numA) && !Number.isNaN(numB) && numA !== numB) {
+      return numA - numB;
+    }
+    return String(a).localeCompare(String(b), 'tr', { numeric: true });
+  };
+
+  const compareNaturalTr = (a, b) => {
+    return String(a || '').localeCompare(String(b || ''), 'tr', {
+      numeric: true,
+      sensitivity: 'base'
+    });
+  };
+
   const buildStudentLookupMap = (studentData) => {
     const map = {};
     (studentData || []).forEach(st => {
@@ -175,7 +191,7 @@ const OpticsCollection = () => {
       if (idxA !== -1 && idxB !== -1) return idxA - idxB;
       if (idxA !== -1) return -1;
       if (idxB !== -1) return 1;
-      return a.localeCompare(b, 'tr');
+      return compareNaturalTr(a, b);
     });
 
     const engOrder = ['CORE', 'EXT'];
@@ -185,7 +201,7 @@ const OpticsCollection = () => {
       if (idxA !== -1 && idxB !== -1) return idxA - idxB;
       if (idxA !== -1) return -1;
       if (idxB !== -1) return 1;
-      return a.localeCompare(b, 'tr');
+      return compareNaturalTr(a, b);
     });
 
     const langParts = sortedLangKeys.map(k => `${secondLangCounts[k]} ${k}`);
@@ -270,7 +286,9 @@ const OpticsCollection = () => {
           roomGroups[roomName].push(st);
         });
 
-        const roomEntries = Object.keys(roomGroups).map(roomName => {
+        const sortedRoomNames = Object.keys(roomGroups).sort(compareNaturalTr);
+
+        const roomEntries = sortedRoomNames.map(roomName => {
           const roomStudents = roomGroups[roomName];
           const gradesSet = new Set();
           const secondLangCounts = {};
@@ -304,7 +322,7 @@ const OpticsCollection = () => {
             }
           });
 
-          const sortedGrades = Array.from(gradesSet).sort((a, b) => Number(a) - Number(b));
+          const sortedGrades = Array.from(gradesSet).sort(compareNumericGrade);
           const gradeLevelStr = sortedGrades.length > 0 ? `${sortedGrades.join('-')}. Sınıf` : 'Lise';
 
           return {
@@ -328,7 +346,7 @@ const OpticsCollection = () => {
         });
       });
 
-      const sortedAvailableGrades = Array.from(foundGradesSet).sort((a, b) => Number(a) - Number(b));
+      const sortedAvailableGrades = Array.from(foundGradesSet).sort(compareNumericGrade);
       setAvailableGrades(sortedAvailableGrades);
       setGradeBreakdownMap(prev => {
         const next = { ...prev };
@@ -418,7 +436,7 @@ const OpticsCollection = () => {
         });
       });
 
-      const sortedExamGrades = Array.from(examGradesSet).sort((a, b) => Number(a) - Number(b));
+      const sortedExamGrades = Array.from(examGradesSet).sort(compareNumericGrade);
       const examGradeStr = sortedExamGrades.length > 0 ? `${sortedExamGrades.join('-')}. Sınıf` : 'Lise';
 
       let summaryTotalDisplay = examTotalStudents;
