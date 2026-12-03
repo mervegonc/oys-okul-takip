@@ -6,12 +6,16 @@ import * as XLSX from 'xlsx';
 const OpticsCollection = () => {
   const [exams, setExams] = useState([]);
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().slice(0, 10));
+  const [rawDailyRecords, setRawDailyRecords] = useState([]);
   const [examDetailsData, setExamDetailsData] = useState([]);
   const [examSummaryData, setExamSummaryData] = useState([]);
   const [rooms, setRooms] = useState([]);
   const [studentMap, setStudentMap] = useState({});
   const [loading, setLoading] = useState(false);
-  const [showFieldBreakdown, setShowFieldBreakdown] = useState(true);
+
+  // Sınıf seviyesine göre kırılım göster/gizle durumu (varsayılan: tüm sınıflar için açık)
+  const [availableGrades, setAvailableGrades] = useState([]);
+  const [gradeBreakdownMap, setGradeBreakdownMap] = useState({});
 
   const buildStudentLookupMap = (studentData) => {
     const map = {};
@@ -38,8 +42,12 @@ const OpticsCollection = () => {
   }, []);
 
   useEffect(() => {
-    processExamsForDate();
-  }, [selectedDate, exams, rooms, showFieldBreakdown]);
+    loadDailyExamRecords();
+  }, [selectedDate, exams, rooms]);
+
+  useEffect(() => {
+    buildTablesFromRecords();
+  }, [rawDailyRecords, gradeBreakdownMap]);
 
   const fetchInitialData = async () => {
     setLoading(true);
@@ -157,7 +165,9 @@ const OpticsCollection = () => {
     };
   };
 
-  const buildLanguageBreakdownText = (totalCount, secondLangCounts, englishLevelCounts) => {
+  const buildLanguageBreakdownText = (totalCount, secondLangCounts, englishLevelCounts, includeBreakdown = true) => {
+    if (!includeBreakdown) return `${totalCount}`;
+
     const langOrder = ['ALM', 'İSP', 'FRA', 'RUS', 'İTA'];
     const sortedLangKeys = Object.keys(secondLangCounts).sort((a, b) => {
       const idxA = langOrder.indexOf(a);
@@ -189,10 +199,16 @@ const OpticsCollection = () => {
     return `${totalCount} [${sections.join(' | ')}]`;
   };
 
-  const processExamsForDate = async () => {
+  const isGradeBreakdownEnabled = (gradeStr, visibilityMap = gradeBreakdownMap) => {
+    if (!gradeStr) return true;
+    if (visibilityMap[gradeStr] !== undefined) return visibilityMap[gradeStr];
+    return true;
+  };
+
+  const loadDailyExamRecords = async () => {
     if (!selectedDate) {
-      setExamDetailsData([]);
-      setExamSummaryData([]);
+      setRawDailyRecords([]);
+      setAvailableGrades([]);
       return;
     }
 
@@ -204,8 +220,8 @@ const OpticsCollection = () => {
       });
 
       if (targetExams.length === 0) {
-        setExamDetailsData([]);
-        setExamSummaryData([]);
+        setRawDailyRecords([]);
+        setAvailableGrades([]);
         setLoading(false);
         return;
       }
@@ -224,8 +240,8 @@ const OpticsCollection = () => {
         setStudentMap(freshMap);
       }
 
-      const tableRows = [];
-      const examTotalsMap = {};
+      const records = [];
+      const foundGradesSet = new Set();
 
       targetExams.forEach(exam => {
         const plan = plansData?.find(p => String(p.exam_id) === String(exam.id));
@@ -239,8 +255,8 @@ const OpticsCollection = () => {
         }
 
         const isLangExam = isForeignLangExam(exam);
-
         const roomGroups = {};
+
         assignments.forEach(st => {
           const rawRoomId = st.roomId || st.room_id || st.salon_id || st.roomName || st.room_name || st.salon;
           let roomName = rawRoomId || 'Tanımsız Salon';
@@ -254,55 +270,30 @@ const OpticsCollection = () => {
           roomGroups[roomName].push(st);
         });
 
-        let examTotalStudents = 0;
-        const examGradesSet = new Set();
-        const examSecondLangTotals = {};
-        const examEnglishLevelTotals = {};
-
-        Object.keys(roomGroups).forEach(roomName => {
+        const roomEntries = Object.keys(roomGroups).map(roomName => {
           const roomStudents = roomGroups[roomName];
-          examTotalStudents += roomStudents.length;
-
           const gradesSet = new Set();
-          let populationDisplay = `${roomStudents.length}`;
+          const secondLangCounts = {};
+          const englishLevelCounts = {};
+          let eaCount = 0;
+          let sayCount = 0;
+          let otherCount = 0;
 
-          if (isLangExam) {
-            const roomSecondLangCounts = {};
-            const roomEnglishLevelCounts = {};
+          roomStudents.forEach(st => {
+            const det = getStudentDetails(st, freshMap);
+            if (det.grade) {
+              gradesSet.add(det.grade);
+              foundGradesSet.add(det.grade);
+            }
 
-            roomStudents.forEach(st => {
-              const det = getStudentDetails(st, freshMap);
-              if (det.grade) {
-                gradesSet.add(det.grade);
-                examGradesSet.add(det.grade);
-              }
+            if (isLangExam) {
               if (det.secondLang) {
-                roomSecondLangCounts[det.secondLang] = (roomSecondLangCounts[det.secondLang] || 0) + 1;
-                examSecondLangTotals[det.secondLang] = (examSecondLangTotals[det.secondLang] || 0) + 1;
+                secondLangCounts[det.secondLang] = (secondLangCounts[det.secondLang] || 0) + 1;
               }
               if (det.englishLevel) {
-                roomEnglishLevelCounts[det.englishLevel] = (roomEnglishLevelCounts[det.englishLevel] || 0) + 1;
-                examEnglishLevelTotals[det.englishLevel] = (examEnglishLevelTotals[det.englishLevel] || 0) + 1;
+                englishLevelCounts[det.englishLevel] = (englishLevelCounts[det.englishLevel] || 0) + 1;
               }
-            });
-
-            populationDisplay = buildLanguageBreakdownText(
-              roomStudents.length,
-              roomSecondLangCounts,
-              roomEnglishLevelCounts
-            );
-          } else {
-            let eaCount = 0;
-            let sayCount = 0;
-            let otherCount = 0;
-
-            roomStudents.forEach(st => {
-              const det = getStudentDetails(st, freshMap);
-              if (det.grade) {
-                gradesSet.add(det.grade);
-                examGradesSet.add(det.grade);
-              }
-
+            } else {
               if (det.track === 'EA') {
                 eaCount++;
               } else if (det.track === 'SAY') {
@@ -310,52 +301,160 @@ const OpticsCollection = () => {
               } else if (det.track) {
                 otherCount++;
               }
-            });
-
-            const activeFields = [];
-            if (eaCount > 0) activeFields.push(`${eaCount}EA`);
-            if (sayCount > 0) activeFields.push(`${sayCount}SAY`);
-            if (otherCount > 0) activeFields.push(`${otherCount}`);
-
-            if (showFieldBreakdown && activeFields.length > 1) {
-              populationDisplay = `${roomStudents.length} [${activeFields.join('+')}]`;
             }
-          }
+          });
 
-          const sortedGrades = Array.from(gradesSet).sort((a, b) => a - b);
+          const sortedGrades = Array.from(gradesSet).sort((a, b) => Number(a) - Number(b));
           const gradeLevelStr = sortedGrades.length > 0 ? `${sortedGrades.join('-')}. Sınıf` : 'Lise';
 
-          tableRows.push({
-            examTitle: exam.title || 'İsimsiz Sınav',
-            gradeLevel: gradeLevelStr,
+          return {
             roomName: roomName.toUpperCase(),
-            totalStudents: populationDisplay,
             rawTotal: roomStudents.length,
-            isLanguageExam: isLangExam
-          });
+            grades: sortedGrades,
+            gradeLevelStr,
+            secondLangCounts,
+            englishLevelCounts,
+            eaCount,
+            sayCount,
+            otherCount
+          };
         });
 
-        const sortedExamGrades = Array.from(examGradesSet).sort((a, b) => a - b);
-        const examGradeStr = sortedExamGrades.length > 0 ? `${sortedExamGrades.join('-')}. Sınıf` : 'Lise';
-
-        const summaryTotalDisplay = isLangExam
-          ? buildLanguageBreakdownText(examTotalStudents, examSecondLangTotals, examEnglishLevelTotals)
-          : examTotalStudents;
-
-        examTotalsMap[exam.id] = {
+        records.push({
+          examId: exam.id,
           examTitle: exam.title || 'İsimsiz Sınav',
-          gradeLevel: examGradeStr,
-          totalStudents: summaryTotalDisplay
-        };
+          isLanguageExam: isLangExam,
+          roomEntries
+        });
       });
 
-      setExamDetailsData(tableRows);
-      setExamSummaryData(Object.values(examTotalsMap));
+      const sortedAvailableGrades = Array.from(foundGradesSet).sort((a, b) => Number(a) - Number(b));
+      setAvailableGrades(sortedAvailableGrades);
+      setGradeBreakdownMap(prev => {
+        const next = { ...prev };
+        sortedAvailableGrades.forEach(g => {
+          if (next[g] === undefined) next[g] = true;
+        });
+        return next;
+      });
+      setRawDailyRecords(records);
     } catch (err) {
       console.error('Optik liste işlenirken hata:', err);
     } finally {
       setLoading(false);
     }
+  };
+
+  const buildTablesFromRecords = () => {
+    if (!rawDailyRecords || rawDailyRecords.length === 0) {
+      setExamDetailsData([]);
+      setExamSummaryData([]);
+      return;
+    }
+
+    const tableRows = [];
+    const summaryRows = [];
+
+    rawDailyRecords.forEach(record => {
+      let examTotalStudents = 0;
+      const examGradesSet = new Set();
+      const examSecondLangTotals = {};
+      const examEnglishLevelTotals = {};
+      let examEaTotal = 0;
+      let examSayTotal = 0;
+      let examOtherTotal = 0;
+      let anyGradeBreakdownActive = false;
+
+      record.roomEntries.forEach(room => {
+        examTotalStudents += room.rawTotal;
+        room.grades.forEach(g => examGradesSet.add(g));
+
+        const roomShowBreakdown = room.grades.length > 0
+          ? room.grades.some(g => isGradeBreakdownEnabled(g))
+          : true;
+
+        if (roomShowBreakdown) {
+          anyGradeBreakdownActive = true;
+        }
+
+        let populationDisplay = `${room.rawTotal}`;
+
+        if (record.isLanguageExam) {
+          Object.keys(room.secondLangCounts).forEach(k => {
+            examSecondLangTotals[k] = (examSecondLangTotals[k] || 0) + room.secondLangCounts[k];
+          });
+          Object.keys(room.englishLevelCounts).forEach(k => {
+            examEnglishLevelTotals[k] = (examEnglishLevelTotals[k] || 0) + room.englishLevelCounts[k];
+          });
+
+          populationDisplay = buildLanguageBreakdownText(
+            room.rawTotal,
+            room.secondLangCounts,
+            room.englishLevelCounts,
+            roomShowBreakdown
+          );
+        } else {
+          examEaTotal += room.eaCount;
+          examSayTotal += room.sayCount;
+          examOtherTotal += room.otherCount;
+
+          const activeFields = [];
+          if (room.eaCount > 0) activeFields.push(`${room.eaCount}EA`);
+          if (room.sayCount > 0) activeFields.push(`${room.sayCount}SAY`);
+          if (room.otherCount > 0) activeFields.push(`${room.otherCount}`);
+
+          if (roomShowBreakdown && activeFields.length > 1) {
+            populationDisplay = `${room.rawTotal} [${activeFields.join('+')}]`;
+          }
+        }
+
+        tableRows.push({
+          examTitle: record.examTitle,
+          gradeLevel: room.gradeLevelStr,
+          roomName: room.roomName,
+          totalStudents: populationDisplay,
+          rawTotal: room.rawTotal,
+          isLanguageExam: record.isLanguageExam
+        });
+      });
+
+      const sortedExamGrades = Array.from(examGradesSet).sort((a, b) => Number(a) - Number(b));
+      const examGradeStr = sortedExamGrades.length > 0 ? `${sortedExamGrades.join('-')}. Sınıf` : 'Lise';
+
+      let summaryTotalDisplay = examTotalStudents;
+      if (record.isLanguageExam) {
+        summaryTotalDisplay = buildLanguageBreakdownText(
+          examTotalStudents,
+          examSecondLangTotals,
+          examEnglishLevelTotals,
+          anyGradeBreakdownActive
+        );
+      } else {
+        const activeSummaryFields = [];
+        if (examEaTotal > 0) activeSummaryFields.push(`${examEaTotal}EA`);
+        if (examSayTotal > 0) activeSummaryFields.push(`${examSayTotal}SAY`);
+        if (examOtherTotal > 0) activeSummaryFields.push(`${examOtherTotal}`);
+        if (anyGradeBreakdownActive && activeSummaryFields.length > 1) {
+          summaryTotalDisplay = `${examTotalStudents} [${activeSummaryFields.join('+')}]`;
+        }
+      }
+
+      summaryRows.push({
+        examTitle: record.examTitle,
+        gradeLevel: examGradeStr,
+        totalStudents: summaryTotalDisplay
+      });
+    });
+
+    setExamDetailsData(tableRows);
+    setExamSummaryData(summaryRows);
+  };
+
+  const toggleGradeBreakdown = (gradeStr) => {
+    setGradeBreakdownMap(prev => ({
+      ...prev,
+      [gradeStr]: !isGradeBreakdownEnabled(gradeStr, prev)
+    }));
   };
 
   const handlePrint = () => {
@@ -431,61 +530,76 @@ const OpticsCollection = () => {
         }
       `}</style>
 
-      <div className="no-print" style={{ background: '#fff', padding: '1.2rem', borderRadius: '8px', boxShadow: '0 2px 8px rgba(0,0,0,0.06)', marginBottom: '1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <h2 style={{ margin: 0, color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            📊 Optics Collection & Attendance Sheet
-          </h2>
-          <p style={{ margin: '0.3rem 0 0 0', color: '#64748b', fontSize: '0.9rem' }}>
-            Seçilen güne ait tüm sınav salonlarını listeleyin, el ile katılım sayılarını girip tek sayfada çıktı alın.
-          </p>
-        </div>
-
-        <div style={{ display: 'flex', gap: '0.8rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#f8fafc', padding: '0.4rem 0.8rem', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-            <FaCalendarAlt style={{ color: '#2563eb' }} />
-            <label style={{ fontSize: '0.88rem', fontWeight: 'bold' }}>Sınav Tarihi:</label>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              style={{ border: 'none', background: 'transparent', fontWeight: 'bold', outline: 'none', cursor: 'pointer' }}
-            />
+      <div className="no-print" style={{ background: '#fff', padding: '1.2rem', borderRadius: '8px', boxShadow: '0 2px 8px rgba(0,0,0,0.06)', marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+          <div>
+            <h2 style={{ margin: 0, color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              📊 Optics Collection & Attendance Sheet
+            </h2>
+            <p style={{ margin: '0.3rem 0 0 0', color: '#64748b', fontSize: '0.9rem' }}>
+              Seçilen güne ait tüm sınav salonlarını listeleyin, sınıf bazlı kırılımları açıp kapatın ve tek sayfada çıktı alın.
+            </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowFieldBreakdown(prev => !prev)}
-            style={{
-              padding: '0.55rem 0.95rem',
-              background: showFieldBreakdown ? '#4f46e5' : '#94a3b8',
-              color: '#fff',
-              border: 'none',
-              borderRadius: '6px',
-              fontWeight: 'bold',
-              cursor: 'pointer',
-              fontSize: '0.88rem'
-            }}
-          >
-            {showFieldBreakdown ? 'EA Show' : 'EA Hide'}
-          </button>
+          <div style={{ display: 'flex', gap: '0.8rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#f8fafc', padding: '0.4rem 0.8rem', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+              <FaCalendarAlt style={{ color: '#2563eb' }} />
+              <label style={{ fontSize: '0.88rem', fontWeight: 'bold' }}>Sınav Tarihi:</label>
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                style={{ border: 'none', background: 'transparent', fontWeight: 'bold', outline: 'none', cursor: 'pointer' }}
+              />
+            </div>
 
-          <button
-            type="button"
-            onClick={exportToExcel}
-            style={{ padding: '0.55rem 1rem', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem' }}
-          >
-            <FaFileExcel /> Excel İndir
-          </button>
+            <button
+              type="button"
+              onClick={exportToExcel}
+              style={{ padding: '0.55rem 1rem', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem' }}
+            >
+              <FaFileExcel /> Excel İndir
+            </button>
 
-          <button
-            type="button"
-            onClick={handlePrint}
-            style={{ padding: '0.55rem 1.2rem', background: '#1e293b', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem' }}
-          >
-            <FaPrint /> Tek Sayfa A4 Yazdır
-          </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              style={{ padding: '0.55rem 1.2rem', background: '#1e293b', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem' }}
+            >
+              <FaPrint /> Tek Sayfa A4 Yazdır
+            </button>
+          </div>
         </div>
+
+        {availableGrades.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', paddingTop: '0.6rem', borderTop: '1px solid #e2e8f0' }}>
+            <span style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#334155', marginRight: '0.2rem' }}>
+              Sınıf Kırılım Detayı:
+            </span>
+            {availableGrades.map(gradeStr => {
+              const isEnabled = isGradeBreakdownEnabled(gradeStr);
+              return (
+                <button
+                  key={gradeStr}
+                  type="button"
+                  onClick={() => toggleGradeBreakdown(gradeStr)}
+                  style={{
+                    padding: '0.35rem 0.75rem',
+                    background: isEnabled ? '#4f46e5' : '#94a3b8',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '5px',
+                    fontWeight: 'bold',
+                    cursor: 'pointer',
+                    fontSize: '0.82rem'
+                  }}
+                >
+                  {isEnabled ? `✓ ${gradeStr}. Sınıf Göster` : `✕ ${gradeStr}. Sınıf Gizli`}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="print-area" style={{ background: '#fff', padding: '1.2rem', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
