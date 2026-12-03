@@ -11,6 +11,7 @@ const OpticsCollection = () => {
   const [rooms, setRooms] = useState([]);
   const [studentMap, setStudentMap] = useState({});
   const [loading, setLoading] = useState(false);
+  const [showFieldBreakdown, setShowFieldBreakdown] = useState(true);
 
   const buildStudentLookupMap = (studentData) => {
     const map = {};
@@ -38,7 +39,7 @@ const OpticsCollection = () => {
 
   useEffect(() => {
     processExamsForDate();
-  }, [selectedDate, exams, rooms]);
+  }, [selectedDate, exams, rooms, showFieldBreakdown]);
 
   const fetchInitialData = async () => {
     setLoading(true);
@@ -130,7 +131,6 @@ const OpticsCollection = () => {
     const grade = pickNonEmpty(dbSt.grade, dbSt.sinif, st.grade, st.sinif);
     const rawField = pickNonEmpty(dbSt.field, dbSt.alan, dbSt.track, dbSt.department, st.field, st.alan, st.track, st.department);
 
-    // Önce güncel students tablosundaki (dbSt) veriye bak; yoksa oturma planındaki (st) değere düş
     const rawSecondLang = pickNonEmpty(
       dbSt.second_lang,
       dbSt.second_language,
@@ -267,7 +267,6 @@ const OpticsCollection = () => {
           let populationDisplay = `${roomStudents.length}`;
 
           if (isLangExam) {
-            // Yabancı dil sınavında SAY / EA önemsiz; 2. Yabancı Dil ve İngilizce seviyesi sayılır
             const roomSecondLangCounts = {};
             const roomEnglishLevelCounts = {};
 
@@ -293,7 +292,6 @@ const OpticsCollection = () => {
               roomEnglishLevelCounts
             );
           } else {
-            // Normal akademik sınav algoritması (bozulmadan korundu)
             let eaCount = 0;
             let sayCount = 0;
             let otherCount = 0;
@@ -319,7 +317,7 @@ const OpticsCollection = () => {
             if (sayCount > 0) activeFields.push(`${sayCount}SAY`);
             if (otherCount > 0) activeFields.push(`${otherCount}`);
 
-            if (activeFields.length > 1) {
+            if (showFieldBreakdown && activeFields.length > 1) {
               populationDisplay = `${roomStudents.length} [${activeFields.join('+')}]`;
             }
           }
@@ -443,7 +441,7 @@ const OpticsCollection = () => {
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.8rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#f8fafc', padding: '0.4rem 0.8rem', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
             <FaCalendarAlt style={{ color: '#2563eb' }} />
             <label style={{ fontSize: '0.88rem', fontWeight: 'bold' }}>Sınav Tarihi:</label>
@@ -456,6 +454,24 @@ const OpticsCollection = () => {
           </div>
 
           <button
+            type="button"
+            onClick={() => setShowFieldBreakdown(prev => !prev)}
+            style={{
+              padding: '0.55rem 0.95rem',
+              background: showFieldBreakdown ? '#4f46e5' : '#94a3b8',
+              color: '#fff',
+              border: 'none',
+              borderRadius: '6px',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              fontSize: '0.88rem'
+            }}
+          >
+            {showFieldBreakdown ? 'EA Show' : 'EA Hide'}
+          </button>
+
+          <button
+            type="button"
             onClick={exportToExcel}
             style={{ padding: '0.55rem 1rem', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem' }}
           >
@@ -463,6 +479,7 @@ const OpticsCollection = () => {
           </button>
 
           <button
+            type="button"
             onClick={handlePrint}
             style={{ padding: '0.55rem 1.2rem', background: '#1e293b', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem' }}
           >
