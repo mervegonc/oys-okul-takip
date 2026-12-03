@@ -12,6 +12,7 @@ const OpticsCollection = () => {
   const [rooms, setRooms] = useState([]);
   const [studentMap, setStudentMap] = useState({});
   const [loading, setLoading] = useState(false);
+  const [showInvigilators, setShowInvigilators] = useState(true);
 
   // Sınıf seviyesine göre kırılım göster/gizle durumu (varsayılan: tüm sınıflar için açık)
   const [availableGrades, setAvailableGrades] = useState([]);
@@ -31,6 +32,13 @@ const OpticsCollection = () => {
       numeric: true,
       sensitivity: 'base'
     });
+  };
+
+  const normalizeRoomKey = (name) => {
+    return String(name || '')
+      .trim()
+      .toLocaleLowerCase('tr-TR')
+      .replace(/\s+/g, ' ');
   };
 
   const buildStudentLookupMap = (studentData) => {
@@ -142,7 +150,7 @@ const OpticsCollection = () => {
     const rawTc = String(st.tc || st.tc_no || st.tcNo || '').trim();
     const rawNo = String(st.no || st.student_no || st.studentNo || st.school_number || '').trim();
     const fName = String(st.firstName || st.first_name || st.ad || '').trim().toLowerCase();
-    const lName = String(st.lastName || st.last_name || st.soyad || '').trim().toLowerCase();
+    const lName = String(st.lastName || st.lastName || st.soyad || '').trim().toLowerCase();
     const fullNameKey = String(st.studentName || st.student_name || `${fName} ${lName}`).trim().toLowerCase();
 
     const dbSt =
@@ -221,6 +229,19 @@ const OpticsCollection = () => {
     return true;
   };
 
+  const resolveRoomInvigilator = (invMapForExam, roomName, rawRoomId) => {
+    if (!invMapForExam) return '-';
+    const candidates = [
+      normalizeRoomKey(roomName),
+      normalizeRoomKey(rawRoomId)
+    ].filter(Boolean);
+
+    for (const key of candidates) {
+      if (invMapForExam[key]) return invMapForExam[key];
+    }
+    return '-';
+  };
+
   const loadDailyExamRecords = async () => {
     if (!selectedDate) {
       setRawDailyRecords([]);
@@ -243,9 +264,10 @@ const OpticsCollection = () => {
       }
 
       const examIds = targetExams.map(e => e.id);
-      const [{ data: plansData }, { data: freshStudentsData }] = await Promise.all([
+      const [{ data: plansData }, { data: freshStudentsData }, { data: invigilatorRows }] = await Promise.all([
         supabase.from('seating_plans').select('*').in('exam_id', examIds),
-        supabase.from('students').select('*')
+        supabase.from('students').select('*'),
+        supabase.from('exam_invigilators').select('*').in('exam_id', examIds)
       ]);
 
       const freshMap = freshStudentsData && freshStudentsData.length > 0
@@ -255,6 +277,23 @@ const OpticsCollection = () => {
       if (freshStudentsData && freshStudentsData.length > 0) {
         setStudentMap(freshMap);
       }
+
+      // Sınav bazında salon -> gözetmen eşleşmesi
+      const invigilatorsByExam = {};
+      (invigilatorRows || []).forEach(row => {
+        const exKey = String(row.exam_id);
+        if (!invigilatorsByExam[exKey]) invigilatorsByExam[exKey] = {};
+        const rKey = normalizeRoomKey(row.room_name);
+        if (rKey) {
+          const existing = invigilatorsByExam[exKey][rKey];
+          const incoming = String(row.invigilator_name || '').trim();
+          if (incoming && !existing) {
+            invigilatorsByExam[exKey][rKey] = incoming;
+          } else if (incoming && existing && !existing.includes(incoming)) {
+            invigilatorsByExam[exKey][rKey] = `${existing}, ${incoming}`;
+          }
+        }
+      });
 
       const records = [];
       const foundGradesSet = new Set();
@@ -282,14 +321,17 @@ const OpticsCollection = () => {
             if (foundDbRoom && foundDbRoom.name) roomName = foundDbRoom.name;
           }
 
-          if (!roomGroups[roomName]) roomGroups[roomName] = [];
-          roomGroups[roomName].push(st);
+          if (!roomGroups[roomName]) {
+            roomGroups[roomName] = { students: [], rawRoomId };
+          }
+          roomGroups[roomName].students.push(st);
         });
 
         const sortedRoomNames = Object.keys(roomGroups).sort(compareNaturalTr);
+        const examInvMap = invigilatorsByExam[String(exam.id)] || {};
 
         const roomEntries = sortedRoomNames.map(roomName => {
-          const roomStudents = roomGroups[roomName];
+          const { students: roomStudents, rawRoomId } = roomGroups[roomName];
           const gradesSet = new Set();
           const secondLangCounts = {};
           const englishLevelCounts = {};
@@ -324,9 +366,11 @@ const OpticsCollection = () => {
 
           const sortedGrades = Array.from(gradesSet).sort(compareNumericGrade);
           const gradeLevelStr = sortedGrades.length > 0 ? `${sortedGrades.join('-')}. Sınıf` : 'Lise';
+          const invigilatorName = resolveRoomInvigilator(examInvMap, roomName, rawRoomId);
 
           return {
             roomName: roomName.toUpperCase(),
+            invigilatorName,
             rawTotal: roomStudents.length,
             grades: sortedGrades,
             gradeLevelStr,
@@ -430,6 +474,7 @@ const OpticsCollection = () => {
           examTitle: record.examTitle,
           gradeLevel: room.gradeLevelStr,
           roomName: room.roomName,
+          invigilatorName: room.invigilatorName || '-',
           totalStudents: populationDisplay,
           rawTotal: room.rawTotal,
           isLanguageExam: record.isLanguageExam
@@ -481,16 +526,22 @@ const OpticsCollection = () => {
 
   const exportToExcel = () => {
     if (examDetailsData.length === 0) return;
-    const excelData = examDetailsData.map((item, idx) => ({
-      'Sıra': idx + 1,
-      'Sınav İsmi': item.examTitle,
-      'Sınıf Seviyesi': item.gradeLevel,
-      'Salon Numarası': item.roomName,
-      'Mevcut Öğrenci': item.totalStudents,
-      'Gelen Sayısı': '',
-      'Gelemeyen Sayısı': '',
-      'Kontrol (✓)': ''
-    }));
+    const excelData = examDetailsData.map((item, idx) => {
+      const row = {
+        'Sıra': idx + 1,
+        'Sınav İsmi': item.examTitle,
+        'Sınıf Seviyesi': item.gradeLevel,
+        'Salon Numarası': item.roomName
+      };
+      if (showInvigilators) {
+        row['Gözetmen'] = item.invigilatorName;
+      }
+      row['Mevcut Öğrenci'] = item.totalStudents;
+      row['Gelen Sayısı'] = '';
+      row['Gelemeyen Sayısı'] = '';
+      row['Kontrol (✓)'] = '';
+      return row;
+    });
 
     const worksheet = XLSX.utils.json_to_sheet(excelData);
     const workbook = XLSX.utils.book_new();
@@ -555,7 +606,7 @@ const OpticsCollection = () => {
               📊 Optics Collection & Attendance Sheet
             </h2>
             <p style={{ margin: '0.3rem 0 0 0', color: '#64748b', fontSize: '0.9rem' }}>
-              Seçilen güne ait tüm sınav salonlarını listeleyin, sınıf bazlı kırılımları açıp kapatın ve tek sayfada çıktı alın.
+              Seçilen güne ait tüm sınav salonlarını listeleyin, salon gözetmenlerini ve sınıf kırılımlarını yönetin, tek sayfada çıktı alın.
             </p>
           </div>
 
@@ -570,6 +621,23 @@ const OpticsCollection = () => {
                 style={{ border: 'none', background: 'transparent', fontWeight: 'bold', outline: 'none', cursor: 'pointer' }}
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowInvigilators(prev => !prev)}
+              style={{
+                padding: '0.55rem 0.95rem',
+                background: showInvigilators ? '#0f766e' : '#94a3b8',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                fontWeight: 'bold',
+                cursor: 'pointer',
+                fontSize: '0.88rem'
+              }}
+            >
+              {showInvigilators ? '✓ Gözetmenler Göster' : '✕ Gözetmenler Gizli'}
+            </button>
 
             <button
               type="button"
@@ -645,13 +713,16 @@ const OpticsCollection = () => {
               <thead>
                 <tr style={{ background: '#f1f1f1' }}>
                   <th style={{ width: '5%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Sıra</th>
-                  <th style={{ width: '23%', border: '1px solid #cbd5e1', padding: '6px' }}>Sınav İsmi</th>
-                  <th style={{ width: '10%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Sınıf</th>
-                  <th style={{ width: '13%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Salon</th>
-                  <th style={{ width: '27%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Mevcut</th>
+                  <th style={{ width: showInvigilators ? '20%' : '23%', border: '1px solid #cbd5e1', padding: '6px' }}>Sınav İsmi</th>
+                  <th style={{ width: '9%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Sınıf</th>
+                  <th style={{ width: '12%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Salon</th>
+                  {showInvigilators && (
+                    <th style={{ width: '15%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Gözetmen</th>
+                  )}
+                  <th style={{ width: showInvigilators ? '18%' : '27%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Mevcut</th>
                   <th style={{ width: '7%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Gelen</th>
                   <th style={{ width: '7%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Gelm.</th>
-                  <th style={{ width: '8%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Optik</th>
+                  <th style={{ width: '7%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Optik</th>
                 </tr>
               </thead>
               <tbody>
@@ -669,6 +740,11 @@ const OpticsCollection = () => {
                     <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', fontWeight: 'bold', color: '#1d4ed8', whiteSpace: 'nowrap' }}>
                       {item.roomName}
                     </td>
+                    {showInvigilators && (
+                      <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', fontWeight: '600', color: '#0f766e', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {item.invigilatorName}
+                      </td>
+                    )}
                     <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', fontWeight: 'bold', color: item.isLanguageExam ? '#065f46' : 'inherit' }}>
                       {item.totalStudents}
                     </td>
