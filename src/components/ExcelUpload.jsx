@@ -120,9 +120,9 @@ const ExcelUpload = ({ onUploadComplete }) => {
           }
         });
 
-        let addedCount = 0;
-        let updatedCount = 0;
-        let deletedCount = 0;
+        let plannedInsert = 0;
+        let plannedUpdate = 0;
+        let plannedDelete = 0;
         const matchedDbIds = new Set();
         const operations = [];
 
@@ -131,7 +131,14 @@ const ExcelUpload = ({ onUploadComplete }) => {
           const lastName = pickField(row, ['Soyad', 'Soyadı', 'last_name', 'lastName']);
           if (!firstName || !lastName) continue;
 
-          const rawStudentNo = pickField(row, ['Öğrenci No', 'Öğrenci Numarası', 'Okul Numarası', 'No', 'student_no', 'studentNo']);
+          const rawStudentNo = pickField(row, [
+            'Öğrenci No',
+            'Öğrenci Numarası',
+            'Okul Numarası',
+            'No',
+            'student_no',
+            'studentNo'
+          ]);
           let gradeVal = pickField(row, ['Sınıf', 'Sınıfı', 'grade']);
           let classVal = pickField(row, ['Şube', 'Şubesi', 'class']);
 
@@ -160,18 +167,32 @@ const ExcelUpload = ({ onUploadComplete }) => {
           const candidateMatches = dbByNameMap.get(rowKey) || [];
 
           const existingStudent =
-            candidateMatches.find(st => !matchedDbIds.has(st.id) && incomingData.student_no && normalizeCell(st.student_no) === incomingData.student_no) ||
-            candidateMatches.find(st => !matchedDbIds.has(st.id) && incomingData.grade && normalizeCell(st.grade) === incomingData.grade) ||
-            candidateMatches.find(st => !matchedDbIds.has(st.id));
+            candidateMatches.find(
+              (st) =>
+                !matchedDbIds.has(st.id) &&
+                incomingData.student_no &&
+                normalizeCell(st.student_no) === incomingData.student_no
+            ) ||
+            candidateMatches.find(
+              (st) =>
+                !matchedDbIds.has(st.id) &&
+                incomingData.grade &&
+                normalizeCell(st.grade) === incomingData.grade
+            ) ||
+            candidateMatches.find((st) => !matchedDbIds.has(st.id));
 
           if (!existingStudent) {
-            operations.push(
-              supabase.from('students').insert({
-                ...incomingData,
-                created_at: new Date().toISOString()
-              })
-            );
-            addedCount++;
+            operations.push({
+              type: 'insert',
+              promise: supabase
+                .from('students')
+                .insert({
+                  ...incomingData,
+                  created_at: new Date().toISOString()
+                })
+                .select('id')
+            });
+            plannedInsert++;
           } else {
             matchedDbIds.add(existingStudent.id);
 
@@ -187,32 +208,40 @@ const ExcelUpload = ({ onUploadComplete }) => {
               normalizeCell(existingStudent.english_level) !== incomingData.english_level;
 
             if (isDifferent) {
-              operations.push(
-                supabase
+              operations.push({
+                type: 'update',
+                studentId: existingStudent.id,
+                studentNo: incomingData.student_no,
+                promise: supabase
                   .from('students')
                   .update(incomingData)
                   .eq('id', existingStudent.id)
-              );
-              updatedCount++;
+                  .select('id, student_no')
+              });
+              plannedUpdate++;
             }
           }
         }
 
-        if (addedCount === 0 && updatedCount === 0 && matchedDbIds.size === 0) {
+        if (plannedInsert === 0 && plannedUpdate === 0 && matchedDbIds.size === 0) {
           throw new Error('Excel dosyasından hiçbir öğrenci okunamadı. Sütun başlıklarını ("Ad", "Soyad", "Sınıf") kontrol edin.');
         }
 
         if (fullSync) {
           for (const dbSt of dbStudents || []) {
             if (!matchedDbIds.has(dbSt.id)) {
-              operations.push(
-                supabase.from('students').delete().eq('id', dbSt.id)
-              );
-              deletedCount++;
+              operations.push({
+                type: 'delete',
+                promise: supabase.from('students').delete().eq('id', dbSt.id).select('id')
+              });
+              plannedDelete++;
             }
           }
         }
 
+        let addedCount = 0;
+        let updatedCount = 0;
+        let deletedCount = 0;
         let failedOps = 0;
         let firstErrorMsg = '';
 
@@ -220,20 +249,39 @@ const ExcelUpload = ({ onUploadComplete }) => {
           const chunkSize = 50;
           for (let i = 0; i < operations.length; i += chunkSize) {
             const chunk = operations.slice(i, i + chunkSize);
-            const results = await Promise.all(chunk);
-            for (const res of results) {
+            const results = await Promise.all(chunk.map((op) => op.promise));
+
+            results.forEach((res, idx) => {
+              const opMeta = chunk[idx];
               if (res?.error) {
                 failedOps++;
                 if (!firstErrorMsg) firstErrorMsg = res.error.message;
-                console.error('Supabase işlem hatası:', res.error);
+                console.error('Supabase işlem hatası:', opMeta.type, res.error);
+                return;
               }
-            }
+
+              const returnedRows = Array.isArray(res?.data) ? res.data : [];
+              if (opMeta.type === 'insert') {
+                addedCount += returnedRows.length;
+              } else if (opMeta.type === 'update') {
+                if (returnedRows.length === 0) {
+                  failedOps++;
+                  if (!firstErrorMsg) {
+                    firstErrorMsg = 'Güncelleme satırı dönmedi (RLS veya kayıt yetkisi engelliyor olabilir).';
+                  }
+                } else {
+                  updatedCount += returnedRows.length;
+                }
+              } else if (opMeta.type === 'delete') {
+                deletedCount += returnedRows.length;
+              }
+            });
           }
         }
 
         if (failedOps > 0) {
           setMessage(
-            `İşlem kısmen tamamlandı (${failedOps} hata: ${firstErrorMsg}). Eklenen: ${addedCount}, Güncellenen: ${updatedCount}${fullSync ? `, Silinen: ${deletedCount}` : ''}`
+            `İşlemde sorun oluştu (${failedOps} hata: ${firstErrorMsg}). Eklenen: ${addedCount}/${plannedInsert}, Güncellenen: ${updatedCount}/${plannedUpdate}${fullSync ? `, Silinen: ${deletedCount}/${plannedDelete}` : ''}`
           );
         } else {
           setMessage(
@@ -357,7 +405,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
       </div>
 
       {message && (
-        <p style={{ marginTop: '0.8rem', fontWeight: '500', color: message.includes('hata') || message.includes('boş') || message.includes('kısmen') ? '#dc2626' : '#16a34a', fontSize: '0.9rem' }}>
+        <p style={{ marginTop: '0.8rem', fontWeight: '500', color: message.includes('hata') || message.includes('boş') || message.includes('sorun') ? '#dc2626' : '#16a34a', fontSize: '0.9rem' }}>
           {message}
         </p>
       )}
