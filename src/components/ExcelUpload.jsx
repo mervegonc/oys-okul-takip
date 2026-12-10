@@ -1,4 +1,3 @@
-// ExcelUpload.jsx
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../supabase';
@@ -7,7 +6,7 @@ import { FaFileExcel, FaDownload, FaExclamationTriangle, FaListOl } from 'react-
 const ExcelUpload = ({ onUploadComplete }) => {
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState('');
-  const [fullSync, setFullSync] = useState(false); // Güvenli mod: Varsayılan olarak silme kapalı
+  const [fullSync, setFullSync] = useState(false);
 
   const expectedColumns = [
     { name: 'Ad', required: true, desc: 'Öğrencinin adı (Zorunlu)' },
@@ -21,22 +20,19 @@ const ExcelUpload = ({ onUploadComplete }) => {
     { name: 'İngilizce Seviyesi', required: false, desc: 'Core / Extended' }
   ];
 
-  const normalizeText = (val) => {
-    return String(val ?? '')
+  const normalizeText = (val) =>
+    String(val ?? '')
       .trim()
       .replace(/\s+/g, ' ')
       .toLocaleLowerCase('tr-TR');
-  };
 
-  const normalizeCell = (val) => {
-    return String(val ?? '')
+  const normalizeCell = (val) =>
+    String(val ?? '')
       .trim()
       .replace(/\s+/g, ' ');
-  };
 
-  const getNameKey = (firstName, lastName) => {
-    return `${normalizeText(firstName)}__${normalizeText(lastName)}`;
-  };
+  const getNameKey = (firstName, lastName) =>
+    `${normalizeText(firstName)}__${normalizeText(lastName)}`;
 
   const pickField = (row, keys) => {
     for (const key of keys) {
@@ -102,9 +98,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
         (dbStudents || []).forEach((st) => {
           const key = getNameKey(st.first_name, st.last_name);
           if (key && key !== '__') {
-            if (!dbByNameMap.has(key)) {
-              dbByNameMap.set(key, []);
-            }
+            if (!dbByNameMap.has(key)) dbByNameMap.set(key, []);
             dbByNameMap.get(key).push(st);
           }
         });
@@ -112,14 +106,12 @@ const ExcelUpload = ({ onUploadComplete }) => {
         let addedCount = 0;
         let updatedCount = 0;
         let deletedCount = 0;
-
         const matchedDbIds = new Set();
         const operations = [];
 
         for (const row of jsonData) {
           const firstName = pickField(row, ['Ad', 'Adı', 'first_name', 'firstName']);
           const lastName = pickField(row, ['Soyad', 'Soyadı', 'last_name', 'lastName']);
-
           if (!firstName || !lastName) continue;
 
           const rawStudentNo = pickField(row, ['Öğrenci No', 'Öğrenci Numarası', 'Okul Numarası', 'No', 'student_no', 'studentNo']);
@@ -150,7 +142,6 @@ const ExcelUpload = ({ onUploadComplete }) => {
           const rowKey = getNameKey(incomingData.first_name, incomingData.last_name);
           const candidateMatches = dbByNameMap.get(rowKey) || [];
 
-          // Aynı ad-soyadda birden fazla kayıt varsa sınıf veya öğrenci no eşleşmesini öncele
           const existingStudent =
             candidateMatches.find(st => !matchedDbIds.has(st.id) && incomingData.student_no && normalizeCell(st.student_no) === incomingData.student_no) ||
             candidateMatches.find(st => !matchedDbIds.has(st.id) && incomingData.grade && normalizeCell(st.grade) === incomingData.grade) ||
@@ -191,7 +182,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
         }
 
         if (addedCount === 0 && updatedCount === 0 && matchedDbIds.size === 0) {
-          throw new Error('Excel dosyasından hiçbir öğrenci okunamadı. Lütfen sütun başlıklarınızın "Ad", "Soyad", "Sınıf" olduğundan emin olun.');
+          throw new Error('Excel dosyasından hiçbir öğrenci okunamadı. Sütun başlıklarını ("Ad", "Soyad", "Sınıf") kontrol edin.');
         }
 
         if (fullSync) {
@@ -206,22 +197,26 @@ const ExcelUpload = ({ onUploadComplete }) => {
         }
 
         let failedOps = 0;
+        let firstErrorMsg = '';
+
         if (operations.length > 0) {
           const chunkSize = 50;
           for (let i = 0; i < operations.length; i += chunkSize) {
             const chunk = operations.slice(i, i + chunkSize);
             const results = await Promise.all(chunk);
-            const chunkErrors = results.filter((res) => res.error);
-            if (chunkErrors.length > 0) {
-              failedOps += chunkErrors.length;
-              console.error('İşlem sırasında bazı hatalar oluştu:', chunkErrors);
+            for (const res of results) {
+              if (res.error) {
+                failedOps++;
+                if (!firstErrorMsg) firstErrorMsg = res.error.message;
+                console.error('Supabase işlem hatası:', res.error);
+              }
             }
           }
         }
 
         if (failedOps > 0) {
           setMessage(
-            `İşlem kısmen tamamlandı (${failedOps} kayıt hata verdi). Eklenen: ${addedCount}, Güncellenen: ${updatedCount}${fullSync ? `, Silinen: ${deletedCount}` : ''}`
+            `İşlem kısmen tamamlandı (${failedOps} hata: ${firstErrorMsg}). Eklenen: ${addedCount}, Güncellenen: ${updatedCount}${fullSync ? `, Silinen: ${deletedCount}` : ''}`
           );
         } else {
           setMessage(
