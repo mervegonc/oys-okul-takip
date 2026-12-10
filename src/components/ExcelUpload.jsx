@@ -2,14 +2,13 @@
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../supabase';
-import { FaFileExcel, FaDownload, FaInfoCircle, FaExclamationTriangle, FaListOl } from 'react-icons/fa';
+import { FaFileExcel, FaDownload, FaExclamationTriangle, FaListOl } from 'react-icons/fa';
 
 const ExcelUpload = ({ onUploadComplete }) => {
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState('');
   const [fullSync, setFullSync] = useState(false); // Güvenli mod: Varsayılan olarak silme kapalı
 
-  // Beklenen sütunlar ve sıralaması
   const expectedColumns = [
     { name: 'Ad', required: true, desc: 'Öğrencinin adı (Zorunlu)' },
     { name: 'Soyad', required: true, desc: 'Öğrencinin soyadı (Zorunlu)' },
@@ -22,7 +21,35 @@ const ExcelUpload = ({ onUploadComplete }) => {
     { name: 'İngilizce Seviyesi', required: false, desc: 'Core / Extended' }
   ];
 
-  // Örnek Excel Şablonu İndirme
+  const normalizeText = (val) => {
+    return String(val ?? '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLocaleLowerCase('tr-TR');
+  };
+
+  const normalizeCell = (val) => {
+    return String(val ?? '')
+      .trim()
+      .replace(/\s+/g, ' ');
+  };
+
+  const getNameKey = (firstName, lastName) => {
+    return `${normalizeText(firstName)}__${normalizeText(lastName)}`;
+  };
+
+  const pickField = (row, keys) => {
+    for (const key of keys) {
+      if (Object.prototype.hasOwnProperty.call(row, key)) {
+        const val = row[key];
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+          return String(val).trim();
+        }
+      }
+    }
+    return '';
+  };
+
   const handleDownloadTemplate = () => {
     const templateData = [
       {
@@ -45,7 +72,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
   };
 
   const handleFileUpload = (event) => {
-    const file = event.target.files[0];
+    const file = event.target.files?.[0];
     if (!file) return;
 
     setUploading(true);
@@ -59,47 +86,45 @@ const ExcelUpload = ({ onUploadComplete }) => {
         const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
         const jsonData = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
 
-        if (jsonData.length === 0) {
+        if (!jsonData || jsonData.length === 0) {
           setMessage('Excel dosyası boş.');
           setUploading(false);
           return;
         }
 
-        // 1. Veritabanındaki mevcut tüm öğrencileri çek
         const { data: dbStudents, error: fetchError } = await supabase
           .from('students')
           .select('*');
 
         if (fetchError) throw fetchError;
 
-        const getUniqueKey = (st) => {
-          const no = String(st.student_no || '').trim();
-          const fname = String(st.first_name || '').trim().toLowerCase();
-          const lname = String(st.last_name || '').trim().toLowerCase();
-          return `${no}_${fname}_${lname}`;
-        };
-
-        const dbMap = new Map();
+        const dbByNameMap = new Map();
         (dbStudents || []).forEach((st) => {
-          dbMap.set(getUniqueKey(st), st);
+          const key = getNameKey(st.first_name, st.last_name);
+          if (key && key !== '__') {
+            if (!dbByNameMap.has(key)) {
+              dbByNameMap.set(key, []);
+            }
+            dbByNameMap.get(key).push(st);
+          }
         });
 
         let addedCount = 0;
         let updatedCount = 0;
         let deletedCount = 0;
 
-        const excelKeySet = new Set();
+        const matchedDbIds = new Set();
         const operations = [];
 
         for (const row of jsonData) {
-          const rawStudentNo = row['Öğrenci No'] || row['Okul Numarası'] || row['student_no'] || '';
-          const firstName = row['Ad'] || row['Adı'] || row['first_name'] || '';
-          const lastName = row['Soyad'] || row['Soyadı'] || row['last_name'] || '';
-          
+          const firstName = pickField(row, ['Ad', 'Adı', 'first_name', 'firstName']);
+          const lastName = pickField(row, ['Soyad', 'Soyadı', 'last_name', 'lastName']);
+
           if (!firstName || !lastName) continue;
 
-          let gradeVal = row['Sınıf'] ? String(row['Sınıf']).trim() : '';
-          let classVal = row['Şube'] ? String(row['Şube']).trim() : '';
+          const rawStudentNo = pickField(row, ['Öğrenci No', 'Öğrenci Numarası', 'Okul Numarası', 'No', 'student_no', 'studentNo']);
+          let gradeVal = pickField(row, ['Sınıf', 'Sınıfı', 'grade']);
+          let classVal = pickField(row, ['Şube', 'Şubesi', 'class']);
 
           if (!gradeVal && classVal.includes(' ')) {
             const parts = classVal.split(' ');
@@ -107,39 +132,51 @@ const ExcelUpload = ({ onUploadComplete }) => {
             classVal = parts.slice(1).join(' ');
           }
 
+          const rawSecondLang = pickField(row, ['2. Dil', '2.Dil', 'İkinci Dil', 'Yabancı Dil Bilgisi', 'second_lang']);
+          const rawEnglishLevel = pickField(row, ['İngilizce Seviyesi', 'İngilizce Seviye', 'İngilizce', 'english_level']);
+
           const incomingData = {
-            first_name: String(firstName).trim(),
-            last_name: String(lastName).trim(),
-            grade: gradeVal,
-            class: classVal,
-            student_no: String(rawStudentNo).trim(),
-            field: row['Alan'] || row['Alanı'] || '',
-            gender: row['Cinsiyet'] || '',
-            second_lang: row['2. Dil'] || row['Yabancı Dil Bilgisi'] || 'None',
-            english_level: row['İngilizce Seviyesi'] || row['İngilizce Seviye'] || 'Core',
+            first_name: normalizeCell(firstName),
+            last_name: normalizeCell(lastName),
+            grade: normalizeCell(gradeVal),
+            class: normalizeCell(classVal),
+            student_no: normalizeCell(rawStudentNo),
+            field: normalizeCell(pickField(row, ['Alan', 'Alanı', 'field'])),
+            gender: normalizeCell(pickField(row, ['Cinsiyet', 'gender'])),
+            second_lang: rawSecondLang ? normalizeCell(rawSecondLang) : 'None',
+            english_level: rawEnglishLevel ? normalizeCell(rawEnglishLevel) : 'Core'
           };
 
-          const rowKey = getUniqueKey(incomingData);
-          excelKeySet.add(rowKey);
+          const rowKey = getNameKey(incomingData.first_name, incomingData.last_name);
+          const candidateMatches = dbByNameMap.get(rowKey) || [];
 
-          const existingStudent = dbMap.get(rowKey);
+          // Aynı ad-soyadda birden fazla kayıt varsa sınıf veya öğrenci no eşleşmesini öncele
+          const existingStudent =
+            candidateMatches.find(st => !matchedDbIds.has(st.id) && incomingData.student_no && normalizeCell(st.student_no) === incomingData.student_no) ||
+            candidateMatches.find(st => !matchedDbIds.has(st.id) && incomingData.grade && normalizeCell(st.grade) === incomingData.grade) ||
+            candidateMatches.find(st => !matchedDbIds.has(st.id));
 
           if (!existingStudent) {
             operations.push(
               supabase.from('students').insert({
                 ...incomingData,
-                created_at: new Date().toISOString(),
+                created_at: new Date().toISOString()
               })
             );
             addedCount++;
           } else {
+            matchedDbIds.add(existingStudent.id);
+
             const isDifferent =
-              String(existingStudent.grade || '') !== String(incomingData.grade) ||
-              String(existingStudent.class || '') !== String(incomingData.class) ||
-              String(existingStudent.field || '') !== String(incomingData.field) ||
-              String(existingStudent.gender || '') !== String(incomingData.gender) ||
-              String(existingStudent.second_lang || '') !== String(incomingData.second_lang) ||
-              String(existingStudent.english_level || '') !== String(incomingData.english_level);
+              normalizeCell(existingStudent.first_name) !== incomingData.first_name ||
+              normalizeCell(existingStudent.last_name) !== incomingData.last_name ||
+              normalizeCell(existingStudent.grade) !== incomingData.grade ||
+              normalizeCell(existingStudent.class) !== incomingData.class ||
+              normalizeCell(existingStudent.student_no) !== incomingData.student_no ||
+              normalizeCell(existingStudent.field) !== incomingData.field ||
+              normalizeCell(existingStudent.gender) !== incomingData.gender ||
+              normalizeCell(existingStudent.second_lang) !== incomingData.second_lang ||
+              normalizeCell(existingStudent.english_level) !== incomingData.english_level;
 
             if (isDifferent) {
               operations.push(
@@ -153,14 +190,13 @@ const ExcelUpload = ({ onUploadComplete }) => {
           }
         }
 
-        if (excelKeySet.size === 0) {
+        if (addedCount === 0 && updatedCount === 0 && matchedDbIds.size === 0) {
           throw new Error('Excel dosyasından hiçbir öğrenci okunamadı. Lütfen sütun başlıklarınızın "Ad", "Soyad", "Sınıf" olduğundan emin olun.');
         }
 
-        // 3. Sadece Tam Senkronizasyon (fullSync) seçiliyse Excel'de olmayanları sil
         if (fullSync) {
-          for (const [dbKey, dbSt] of dbMap.entries()) {
-            if (!excelKeySet.has(dbKey)) {
+          for (const dbSt of dbStudents || []) {
+            if (!matchedDbIds.has(dbSt.id)) {
               operations.push(
                 supabase.from('students').delete().eq('id', dbSt.id)
               );
@@ -169,21 +205,29 @@ const ExcelUpload = ({ onUploadComplete }) => {
           }
         }
 
+        let failedOps = 0;
         if (operations.length > 0) {
           const chunkSize = 50;
           for (let i = 0; i < operations.length; i += chunkSize) {
             const chunk = operations.slice(i, i + chunkSize);
             const results = await Promise.all(chunk);
-            const hasError = results.some((res) => res.error);
-            if (hasError) {
-              console.error('İşlem sırasında bazı hatalar oluştu:', results);
+            const chunkErrors = results.filter((res) => res.error);
+            if (chunkErrors.length > 0) {
+              failedOps += chunkErrors.length;
+              console.error('İşlem sırasında bazı hatalar oluştu:', chunkErrors);
             }
           }
         }
 
-        setMessage(
-          `İşlem başarılı! Eklenen: ${addedCount}, Güncellenen: ${updatedCount}${fullSync ? `, Silinen: ${deletedCount}` : ''}`
-        );
+        if (failedOps > 0) {
+          setMessage(
+            `İşlem kısmen tamamlandı (${failedOps} kayıt hata verdi). Eklenen: ${addedCount}, Güncellenen: ${updatedCount}${fullSync ? `, Silinen: ${deletedCount}` : ''}`
+          );
+        } else {
+          setMessage(
+            `İşlem başarılı! Eklenen: ${addedCount}, Güncellenen: ${updatedCount}${fullSync ? `, Silinen: ${deletedCount}` : ''}`
+          );
+        }
 
         if (onUploadComplete) onUploadComplete();
       } catch (err) {
@@ -191,7 +235,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
         setMessage('Dosya işlenirken hata oluştu: ' + err.message);
       } finally {
         setUploading(false);
-        event.target.value = '';
+        if (event.target) event.target.value = '';
       }
     };
 
@@ -203,8 +247,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
       <h4 style={{ margin: '0 0 0.5rem 0', display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#1e293b' }}>
         <FaFileExcel style={{ color: '#16a34a' }} /> Toplu Excel Yükleme ve Güncelleme
       </h4>
-      
-      {/* Sütun Sıralaması ve İsimleri Rehberi */}
+
       <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: '1rem', borderRadius: '6px', marginBottom: '1rem', fontSize: '0.88rem', color: '#1e3a8a' }}>
         <div style={{ fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.5rem', fontSize: '0.95rem' }}>
           <FaListOl style={{ color: '#2563eb' }} /> Excel Dosyasında Olması Gereken Sütun Sıralaması ve Adları:
@@ -212,8 +255,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
         <p style={{ margin: '0 0 0.8rem 0', color: '#334155' }}>
           Excel dosyanızın ilk satırındaki (başlıklar) sütun adları ve sırası tam olarak aşağıdaki gibi olmalıdır:
         </p>
-        
-        {/* Adım Adım Sıralı Sütun Listesi */}
+
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.5rem', marginBottom: '0.8rem' }}>
           {expectedColumns.map((col, index) => (
             <div key={index} style={{ background: '#fff', padding: '0.4rem 0.6rem', borderRadius: '4px', border: '1px solid #cbd5e1', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -230,9 +272,10 @@ const ExcelUpload = ({ onUploadComplete }) => {
 
         <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap', borderTop: '1px solid #bfdbfe', paddingTop: '0.6rem' }}>
           <span style={{ color: '#b91c1c', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.85rem' }}>
-            <ExclamationTriangleIcon /> İlk 3 Sütun ("Ad", "Soyad", "Sınıf") Kesinlikle Olmalıdır!
+            <FaExclamationTriangle /> İlk 3 Sütun ("Ad", "Soyad", "Sınıf") Kesinlikle Olmalıdır!
           </span>
           <button
+            type="button"
             onClick={handleDownloadTemplate}
             style={{
               padding: '0.35rem 0.8rem',
@@ -254,7 +297,6 @@ const ExcelUpload = ({ onUploadComplete }) => {
         </div>
       </div>
 
-      {/* Güvenlik Kutusu */}
       <div style={{ marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
         <input
           type="checkbox"
@@ -296,20 +338,13 @@ const ExcelUpload = ({ onUploadComplete }) => {
       </div>
 
       {message && (
-        <p style={{ marginTop: '0.8rem', fontWeight: '500', color: message.includes('hata') || message.includes('boş') ? '#dc2626' : '#16a34a', fontSize: '0.9rem' }}>
+        <p style={{ marginTop: '0.8rem', fontWeight: '500', color: message.includes('hata') || message.includes('boş') || message.includes('kısmen') ? '#dc2626' : '#16a34a', fontSize: '0.9rem' }}>
           {message}
         </p>
       )}
     </div>
   );
 };
-
-// Yardımcı ikon bileşeni
-const ExclamationTriangleIcon = () => (
-  <svg stroke="currentColor" fill="currentColor" strokeWidth="0" viewBox="0 0 512 512" height="1em" width="1em" xmlns="http://www.w3.org/2000/svg">
-    <path d="M256 32c14.2 0 27.3 7.5 34.5 19.8l216 368c7.3 12.4 7.3 27.7.2 40.1S486.3 480 472 480H40c-14.3 0-27.6-7.7-34.7-20.1s-7-27.8.2-40.1l216-368C228.7 39.5 241.8 32 256 32zm0 160c-13.3 0-24 10.7-24 24v112c0 13.3 10.7 24 24 24s24-10.7 24-24V216c0-13.3-10.7-24-24-24zm-32 224a32 32 0 1 0 64 0 32 32 0 1 0-64 0z"></path>
-  </svg>
-);
 
 ExcelUpload.displayName = 'ExcelUpload';
 
