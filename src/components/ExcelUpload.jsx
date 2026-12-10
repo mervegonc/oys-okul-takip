@@ -20,11 +20,16 @@ const ExcelUpload = ({ onUploadComplete }) => {
     { name: 'İngilizce Seviyesi', required: false, desc: 'Core / Extended' }
   ];
 
-  const normalizeText = (val) =>
-    String(val ?? '')
-      .trim()
-      .replace(/\s+/g, ' ')
-      .toLocaleLowerCase('tr-TR');
+  const normalizeText = (val) => {
+    try {
+      return String(val ?? '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLocaleLowerCase('tr-TR');
+    } catch {
+      return String(val ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    }
+  };
 
   const normalizeCell = (val) =>
     String(val ?? '')
@@ -35,6 +40,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
     `${normalizeText(firstName)}__${normalizeText(lastName)}`;
 
   const pickField = (row, keys) => {
+    if (!row || typeof row !== 'object') return '';
     for (const key of keys) {
       if (Object.prototype.hasOwnProperty.call(row, key)) {
         const val = row[key];
@@ -47,28 +53,33 @@ const ExcelUpload = ({ onUploadComplete }) => {
   };
 
   const handleDownloadTemplate = () => {
-    const templateData = [
-      {
-        'Ad': 'Ahmet',
-        'Soyad': 'Yılmaz',
-        'Sınıf': '9',
-        'Şube': 'A',
-        'Öğrenci No': '1045',
-        'Alan': 'Sayısal',
-        'Cinsiyet': 'Erkek',
-        '2. Dil': 'Almanca',
-        'İngilizce Seviyesi': 'Core'
-      }
-    ];
+    try {
+      const templateData = [
+        {
+          'Ad': 'Ahmet',
+          'Soyad': 'Yılmaz',
+          'Sınıf': '9',
+          'Şube': 'A',
+          'Öğrenci No': '1045',
+          'Alan': 'Sayısal',
+          'Cinsiyet': 'Erkek',
+          '2. Dil': 'Almanca',
+          'İngilizce Seviyesi': 'Core'
+        }
+      ];
 
-    const worksheet = XLSX.utils.json_to_sheet(templateData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Öğrenci_Şablonu');
-    XLSX.writeFile(workbook, 'Ogrenci_Yukleme_Sablonu.xlsx');
+      const worksheet = XLSX.utils.json_to_sheet(templateData);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Öğrenci_Şablonu');
+      XLSX.writeFile(workbook, 'Ogrenci_Yukleme_Sablonu.xlsx');
+    } catch (err) {
+      console.error('Şablon indirme hatası:', err);
+      setMessage('Şablon indirilemedi: ' + err.message);
+    }
   };
 
   const handleFileUpload = (event) => {
-    const file = event.target.files?.[0];
+    const file = event?.target?.files?.[0];
     if (!file) return;
 
     setUploading(true);
@@ -77,12 +88,18 @@ const ExcelUpload = ({ onUploadComplete }) => {
     const reader = new FileReader();
     reader.onload = async (e) => {
       try {
-        const data = new Uint8Array(e.target.result);
+        const rawBuffer = e?.target?.result;
+        if (!rawBuffer) throw new Error('Dosya içeriği okunamadı.');
+
+        const data = new Uint8Array(rawBuffer);
         const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+        const firstSheetName = workbook?.SheetNames?.[0];
+        if (!firstSheetName) throw new Error('Excel sayfası bulunamadı.');
+
+        const firstSheet = workbook.Sheets[firstSheetName];
         const jsonData = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
 
-        if (!jsonData || jsonData.length === 0) {
+        if (!Array.isArray(jsonData) || jsonData.length === 0) {
           setMessage('Excel dosyası boş.');
           setUploading(false);
           return;
@@ -205,7 +222,7 @@ const ExcelUpload = ({ onUploadComplete }) => {
             const chunk = operations.slice(i, i + chunkSize);
             const results = await Promise.all(chunk);
             for (const res of results) {
-              if (res.error) {
+              if (res?.error) {
                 failedOps++;
                 if (!firstErrorMsg) firstErrorMsg = res.error.message;
                 console.error('Supabase işlem hatası:', res.error);
@@ -224,14 +241,21 @@ const ExcelUpload = ({ onUploadComplete }) => {
           );
         }
 
-        if (onUploadComplete) onUploadComplete();
+        if (typeof onUploadComplete === 'function') {
+          onUploadComplete();
+        }
       } catch (err) {
         console.error('Excel işleme hatası:', err);
-        setMessage('Dosya işlenirken hata oluştu: ' + err.message);
+        setMessage('Dosya işlenirken hata oluştu: ' + (err?.message || 'Bilinmeyen hata'));
       } finally {
         setUploading(false);
-        if (event.target) event.target.value = '';
+        if (event?.target) event.target.value = '';
       }
+    };
+
+    reader.onerror = () => {
+      setUploading(false);
+      setMessage('Dosya okunurken bir hata oluştu.');
     };
 
     reader.readAsArrayBuffer(file);
