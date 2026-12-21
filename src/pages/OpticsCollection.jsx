@@ -9,14 +9,11 @@ const OpticsCollection = () => {
   const [rawDailyRecords, setRawDailyRecords] = useState([]);
   const [examDetailsData, setExamDetailsData] = useState([]);
   const [examSummaryData, setExamSummaryData] = useState([]);
-  const [mixedGradeAttendanceRows, setMixedGradeAttendanceRows] = useState([]);
   const [rooms, setRooms] = useState([]);
   const [studentMap, setStudentMap] = useState({});
   const [loading, setLoading] = useState(false);
   const [showInvigilators, setShowInvigilators] = useState(true);
-
-  const [availableGrades, setAvailableGrades] = useState([]);
-  const [gradeBreakdownMap, setGradeBreakdownMap] = useState({});
+  const [showEaSayBreakdown, setShowEaSayBreakdown] = useState(false);
 
   const compareNumericGrade = (a, b) => {
     const numA = Number(String(a).replace(/\D/g, ''));
@@ -71,7 +68,7 @@ const OpticsCollection = () => {
 
   useEffect(() => {
     buildTablesFromRecords();
-  }, [rawDailyRecords, gradeBreakdownMap]);
+  }, [rawDailyRecords, showEaSayBreakdown]);
 
   const fetchInitialData = async () => {
     setLoading(true);
@@ -155,7 +152,7 @@ const OpticsCollection = () => {
     const rawTc = String(st.tc || st.tc_no || st.tcNo || '').trim();
     const rawNo = String(st.no || st.student_no || st.studentNo || st.school_number || '').trim();
     const fName = String(st.firstName || st.first_name || st.ad || '').trim().toLowerCase();
-    const lName = String(st.lastName || st.last_name || st.soyad || '').trim().toLowerCase();
+    const lName = String(st.lastName || st.lastName || st.soyad || '').trim().toLowerCase();
     const fullNameKey = String(st.studentName || st.student_name || `${fName} ${lName}`).trim().toLowerCase();
 
     const dbSt =
@@ -194,9 +191,7 @@ const OpticsCollection = () => {
     };
   };
 
-  const buildLanguageBreakdownText = (totalCount, secondLangCounts, englishLevelCounts, includeBreakdown = true) => {
-    if (!includeBreakdown) return `${totalCount}`;
-
+  const buildLanguageBreakdownText = (totalCount, secondLangCounts, englishLevelCounts) => {
     const langOrder = ['ALM', 'İSP', 'FRA', 'RUS', 'İTA'];
     const sortedLangKeys = Object.keys(secondLangCounts).sort((a, b) => {
       const idxA = langOrder.indexOf(a);
@@ -219,19 +214,29 @@ const OpticsCollection = () => {
 
     const langParts = sortedLangKeys.map(k => `${secondLangCounts[k]} ${k}`);
     const engParts = sortedEngKeys.map(k => `${englishLevelCounts[k]} ${k}`);
-
-    const sections = [];
-    if (langParts.length > 0) sections.push(langParts.join(', '));
-    if (engParts.length > 0) sections.push(engParts.join(', '));
+    const sections = [...langParts, ...engParts];
 
     if (sections.length === 0) return `${totalCount}`;
-    return `${totalCount} [${sections.join(' | ')}]`;
+    return `${totalCount} [${sections.join(', ')}]`;
   };
 
-  const isGradeBreakdownEnabled = (gradeStr, visibilityMap = gradeBreakdownMap) => {
-    if (!gradeStr) return true;
-    if (visibilityMap[gradeStr] !== undefined) return visibilityMap[gradeStr];
-    return true;
+  const formatGradeTrackSuffix = (gradeTracksMap) => {
+    if (!showEaSayBreakdown || !gradeTracksMap) return '';
+    const grades = Object.keys(gradeTracksMap).sort(compareNumericGrade);
+    const parts = [];
+
+    grades.forEach(g => {
+      if (!isTrackEligibleGrade(g)) return;
+      const t = gradeTracksMap[g];
+      const items = [];
+      if (t.ea > 0) items.push(`${t.ea} EA`);
+      if (t.say > 0) items.push(`${t.say} SAY`);
+      if (items.length > 0) {
+        parts.push(`${g}: ${items.join(', ')}`);
+      }
+    });
+
+    return parts.length > 0 ? `[${parts.join(' | ')}]` : '';
   };
 
   const resolveRoomInvigilator = (invMapForExam, roomName, rawRoomId) => {
@@ -250,7 +255,6 @@ const OpticsCollection = () => {
   const loadDailyExamRecords = async () => {
     if (!selectedDate) {
       setRawDailyRecords([]);
-      setAvailableGrades([]);
       return;
     }
 
@@ -263,7 +267,6 @@ const OpticsCollection = () => {
 
       if (targetExams.length === 0) {
         setRawDailyRecords([]);
-        setAvailableGrades([]);
         setLoading(false);
         return;
       }
@@ -300,7 +303,6 @@ const OpticsCollection = () => {
       });
 
       const records = [];
-      const foundGradesSet = new Set();
 
       targetExams.forEach(exam => {
         const plan = plansData?.find(p => String(p.exam_id) === String(exam.id));
@@ -315,13 +317,14 @@ const OpticsCollection = () => {
 
         const isLangExam = isForeignLangExam(exam);
         const roomGroups = {};
+        const examGradesSet = new Set();
         const examGradeTotals = {};
         const examGradeTracks = {};
 
         assignments.forEach(st => {
           const det = getStudentDetails(st, freshMap);
           if (det.grade) {
-            foundGradesSet.add(det.grade);
+            examGradesSet.add(det.grade);
             examGradeTotals[det.grade] = (examGradeTotals[det.grade] || 0) + 1;
             if (!isLangExam && isTrackEligibleGrade(det.grade)) {
               if (!examGradeTracks[det.grade]) examGradeTracks[det.grade] = { ea: 0, say: 0 };
@@ -344,21 +347,30 @@ const OpticsCollection = () => {
           roomGroups[roomName].students.push(st);
         });
 
+        const sortedExamGrades = Array.from(examGradesSet).sort(compareNumericGrade);
+        const isMultiGradeExam = sortedExamGrades.length > 1;
         const sortedRoomNames = Object.keys(roomGroups).sort(compareNaturalTr);
         const examInvMap = invigilatorsByExam[String(exam.id)] || {};
 
         const roomEntries = sortedRoomNames.map(roomName => {
           const { students: roomStudents, rawRoomId } = roomGroups[roomName];
           const gradesSet = new Set();
+          const gradeCounts = {};
+          const gradeTracks = {};
           const secondLangCounts = {};
           const englishLevelCounts = {};
-          let trackEaCount = 0;
-          let trackSayCount = 0;
-          let otherCount = 0;
 
           roomStudents.forEach(st => {
             const det = getStudentDetails(st, freshMap);
-            if (det.grade) gradesSet.add(det.grade);
+            if (det.grade) {
+              gradesSet.add(det.grade);
+              gradeCounts[det.grade] = (gradeCounts[det.grade] || 0) + 1;
+              if (!isLangExam && isTrackEligibleGrade(det.grade)) {
+                if (!gradeTracks[det.grade]) gradeTracks[det.grade] = { ea: 0, say: 0 };
+                if (det.track === 'EA') gradeTracks[det.grade].ea += 1;
+                if (det.track === 'SAY') gradeTracks[det.grade].say += 1;
+              }
+            }
 
             if (isLangExam) {
               if (det.secondLang) {
@@ -367,28 +379,23 @@ const OpticsCollection = () => {
               if (det.englishLevel) {
                 englishLevelCounts[det.englishLevel] = (englishLevelCounts[det.englishLevel] || 0) + 1;
               }
-            } else if (isTrackEligibleGrade(det.grade)) {
-              if (det.track === 'EA') trackEaCount++;
-              else if (det.track === 'SAY') trackSayCount++;
-              else if (det.track) otherCount++;
             }
           });
 
-          const sortedGrades = Array.from(gradesSet).sort(compareNumericGrade);
-          const gradeLevelStr = sortedGrades.length > 0 ? `${sortedGrades.join('-')}. Sınıf` : 'Lise';
+          const sortedRoomGrades = Array.from(gradesSet).sort(compareNumericGrade);
+          const gradeLevelStr = sortedRoomGrades.length > 0 ? `${sortedRoomGrades.join('-')}. Sınıf` : 'Lise';
           const invigilatorName = resolveRoomInvigilator(examInvMap, roomName, rawRoomId);
 
           return {
             roomName: roomName.toUpperCase(),
             invigilatorName,
             rawTotal: roomStudents.length,
-            grades: sortedGrades,
+            grades: sortedRoomGrades,
+            gradeCounts,
+            gradeTracks,
             gradeLevelStr,
             secondLangCounts,
-            englishLevelCounts,
-            trackEaCount,
-            trackSayCount,
-            otherCount
+            englishLevelCounts
           };
         });
 
@@ -396,21 +403,14 @@ const OpticsCollection = () => {
           examId: exam.id,
           examTitle: exam.title || 'İsimsiz Sınav',
           isLanguageExam: isLangExam,
+          isMultiGradeExam,
+          examGrades: sortedExamGrades,
           examGradeTotals,
           examGradeTracks,
           roomEntries
         });
       });
 
-      const sortedAvailableGrades = Array.from(foundGradesSet).sort(compareNumericGrade);
-      setAvailableGrades(sortedAvailableGrades);
-      setGradeBreakdownMap(prev => {
-        const next = { ...prev };
-        sortedAvailableGrades.forEach(g => {
-          if (next[g] === undefined) next[g] = true;
-        });
-        return next;
-      });
       setRawDailyRecords(records);
     } catch (err) {
       console.error('Optik liste işlenirken hata:', err);
@@ -423,36 +423,19 @@ const OpticsCollection = () => {
     if (!rawDailyRecords || rawDailyRecords.length === 0) {
       setExamDetailsData([]);
       setExamSummaryData([]);
-      setMixedGradeAttendanceRows([]);
       return;
     }
 
     const tableRows = [];
     const summaryRows = [];
-    const mixedRows = [];
 
     rawDailyRecords.forEach(record => {
       let examTotalStudents = 0;
-      const examGradesSet = new Set();
       const examSecondLangTotals = {};
       const examEnglishLevelTotals = {};
-      let examTrackEaTotal = 0;
-      let examTrackSayTotal = 0;
-      let examOtherTotal = 0;
-      let anyGradeBreakdownActive = false;
 
       record.roomEntries.forEach(room => {
         examTotalStudents += room.rawTotal;
-        room.grades.forEach(g => examGradesSet.add(g));
-
-        const roomShowBreakdown = room.grades.length > 0
-          ? room.grades.some(g => isGradeBreakdownEnabled(g))
-          : true;
-
-        if (roomShowBreakdown) {
-          anyGradeBreakdownActive = true;
-        }
-
         let populationDisplay = `${room.rawTotal}`;
 
         if (record.isLanguageExam) {
@@ -462,26 +445,20 @@ const OpticsCollection = () => {
           Object.keys(room.englishLevelCounts).forEach(k => {
             examEnglishLevelTotals[k] = (examEnglishLevelTotals[k] || 0) + room.englishLevelCounts[k];
           });
-
           populationDisplay = buildLanguageBreakdownText(
             room.rawTotal,
             room.secondLangCounts,
-            room.englishLevelCounts,
-            roomShowBreakdown
+            room.englishLevelCounts
           );
+        } else if (record.isMultiGradeExam) {
+          const gradeSideBySide = room.grades
+            .map(g => `${g}: ${room.gradeCounts[g] || 0}`)
+            .join(' | ');
+          const eaSaySuffix = formatGradeTrackSuffix(room.gradeTracks);
+          populationDisplay = `${gradeSideBySide}${eaSaySuffix ? ` ${eaSaySuffix}` : ''}`;
         } else {
-          examTrackEaTotal += room.trackEaCount;
-          examTrackSayTotal += room.trackSayCount;
-          examOtherTotal += room.otherCount;
-
-          const activeFields = [];
-          if (room.trackEaCount > 0) activeFields.push(`${room.trackEaCount}EA`);
-          if (room.trackSayCount > 0) activeFields.push(`${room.trackSayCount}SAY`);
-          if (room.otherCount > 0) activeFields.push(`${room.otherCount}`);
-
-          if (roomShowBreakdown && activeFields.length > 0) {
-            populationDisplay = `${room.rawTotal} [${activeFields.join('+')}]`;
-          }
+          const eaSaySuffix = formatGradeTrackSuffix(room.gradeTracks);
+          populationDisplay = `${room.rawTotal}${eaSaySuffix ? ` ${eaSaySuffix}` : ''}`;
         }
 
         tableRows.push({
@@ -495,77 +472,44 @@ const OpticsCollection = () => {
         });
       });
 
-      const sortedExamGrades = Array.from(examGradesSet).sort(compareNumericGrade);
-      const examGradeStr = sortedExamGrades.length > 0 ? `${sortedExamGrades.join('-')}. Sınıf` : 'Lise';
+      const examGradeStr = record.examGrades.length > 0
+        ? `${record.examGrades.join('-')}. Sınıf`
+        : 'Lise';
 
-      const gradeCountsText = sortedExamGrades
-        .map(g => {
-          const totalForGrade = record.examGradeTotals?.[g] || 0;
-          const trackInfo = record.examGradeTracks?.[g];
-          if (!record.isLanguageExam && isTrackEligibleGrade(g) && trackInfo && (trackInfo.ea > 0 || trackInfo.say > 0)) {
-            return `${g}. Sınıf: ${totalForGrade} (${trackInfo.ea} EA, ${trackInfo.say} SAY)`;
-          }
-          return `${g}. Sınıf: ${totalForGrade}`;
-        })
-        .join(' | ');
-
-      let summaryTotalDisplay = `${examTotalStudents}`;
       if (record.isLanguageExam) {
-        summaryTotalDisplay = buildLanguageBreakdownText(
-          examTotalStudents,
-          examSecondLangTotals,
-          examEnglishLevelTotals,
-          anyGradeBreakdownActive
-        );
-      } else {
-        const parts = [];
-        if (gradeCountsText) parts.push(gradeCountsText);
-        if (anyGradeBreakdownActive && (examTrackEaTotal > 0 || examTrackSayTotal > 0)) {
-          const trackParts = [];
-          if (examTrackEaTotal > 0) trackParts.push(`${examTrackEaTotal} EA`);
-          if (examTrackSayTotal > 0) trackParts.push(`${examTrackSayTotal} SAY`);
-          if (examOtherTotal > 0) trackParts.push(`${examOtherTotal} Diğer`);
-          parts.push(`[11-12. Sınıf: ${trackParts.join(' / ')}]`);
-        }
-        if (parts.length > 0) {
-          summaryTotalDisplay = `${examTotalStudents} — ${parts.join(' ')}`;
-        }
-      }
-
-      summaryRows.push({
-        examTitle: record.examTitle,
-        gradeLevel: examGradeStr,
-        totalStudents: summaryTotalDisplay
-      });
-
-      if (sortedExamGrades.length > 1) {
-        sortedExamGrades.forEach(g => {
-          const totalForGrade = record.examGradeTotals?.[g] || 0;
-          const trackInfo = record.examGradeTracks?.[g];
-          const trackLabel = !record.isLanguageExam && isTrackEligibleGrade(g) && trackInfo && (trackInfo.ea > 0 || trackInfo.say > 0)
-            ? `EA: ${trackInfo.ea} | SAY: ${trackInfo.say}`
-            : '-';
-
-          mixedRows.push({
+        summaryRows.push({
+          examTitle: record.examTitle,
+          gradeLevel: examGradeStr,
+          totalStudents: buildLanguageBreakdownText(
+            examTotalStudents,
+            examSecondLangTotals,
+            examEnglishLevelTotals
+          )
+        });
+      } else if (record.isMultiGradeExam) {
+        record.examGrades.forEach(g => {
+          const gradeTotal = record.examGradeTotals[g] || 0;
+          const trackSuffix = formatGradeTrackSuffix(
+            record.examGradeTracks[g] ? { [g]: record.examGradeTracks[g] } : null
+          );
+          summaryRows.push({
             examTitle: record.examTitle,
-            grade: `${g}. Sınıf`,
-            total: totalForGrade,
-            trackLabel
+            gradeLevel: `${g}. Sınıf`,
+            totalStudents: `${gradeTotal}${trackSuffix ? ` ${trackSuffix}` : ''}`
           });
+        });
+      } else {
+        const trackSuffix = formatGradeTrackSuffix(record.examGradeTracks);
+        summaryRows.push({
+          examTitle: record.examTitle,
+          gradeLevel: examGradeStr,
+          totalStudents: `${examTotalStudents}${trackSuffix ? ` ${trackSuffix}` : ''}`
         });
       }
     });
 
     setExamDetailsData(tableRows);
     setExamSummaryData(summaryRows);
-    setMixedGradeAttendanceRows(mixedRows);
-  };
-
-  const toggleGradeBreakdown = (gradeStr) => {
-    setGradeBreakdownMap(prev => ({
-      ...prev,
-      [gradeStr]: !isGradeBreakdownEnabled(gradeStr, prev)
-    }));
   };
 
   const handlePrint = () => {
@@ -672,6 +616,23 @@ const OpticsCollection = () => {
 
             <button
               type="button"
+              onClick={() => setShowEaSayBreakdown(prev => !prev)}
+              style={{
+                padding: '0.55rem 0.95rem',
+                background: showEaSayBreakdown ? '#4f46e5' : '#94a3b8',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                fontWeight: 'bold',
+                cursor: 'pointer',
+                fontSize: '0.88rem'
+              }}
+            >
+              {showEaSayBreakdown ? '✓ EA/SAY Göster' : '✕ EA/SAY Gizli'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowInvigilators(prev => !prev)}
               style={{
                 padding: '0.55rem 0.95rem',
@@ -704,36 +665,6 @@ const OpticsCollection = () => {
             </button>
           </div>
         </div>
-
-        {availableGrades.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', paddingTop: '0.6rem', borderTop: '1px solid #e2e8f0' }}>
-            <span style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#334155', marginRight: '0.2rem' }}>
-              Sınıf Kırılım Detayı:
-            </span>
-            {availableGrades.map(gradeStr => {
-              const isEnabled = isGradeBreakdownEnabled(gradeStr);
-              return (
-                <button
-                  key={gradeStr}
-                  type="button"
-                  onClick={() => toggleGradeBreakdown(gradeStr)}
-                  style={{
-                    padding: '0.35rem 0.75rem',
-                    background: isEnabled ? '#4f46e5' : '#94a3b8',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: '5px',
-                    fontWeight: 'bold',
-                    cursor: 'pointer',
-                    fontSize: '0.82rem'
-                  }}
-                >
-                  {isEnabled ? `✓ ${gradeStr}. Sınıf Göster` : `✕ ${gradeStr}. Sınıf Gizli`}
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       <div className="print-area" style={{ background: '#fff', padding: '1.2rem', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
@@ -761,13 +692,13 @@ const OpticsCollection = () => {
               <thead>
                 <tr style={{ background: '#f1f1f1' }}>
                   <th style={{ width: '5%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Sıra</th>
-                  <th style={{ width: showInvigilators ? '20%' : '23%', border: '1px solid #cbd5e1', padding: '6px' }}>Sınav İsmi</th>
+                  <th style={{ width: showInvigilators ? '18%' : '21%', border: '1px solid #cbd5e1', padding: '6px' }}>Sınav İsmi</th>
                   <th style={{ width: '9%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Sınıf</th>
-                  <th style={{ width: '12%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Salon</th>
+                  <th style={{ width: '11%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Salon</th>
                   {showInvigilators && (
-                    <th style={{ width: '15%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Gözetmen</th>
+                    <th style={{ width: '14%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Gözetmen</th>
                   )}
-                  <th style={{ width: showInvigilators ? '18%' : '27%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Mevcut</th>
+                  <th style={{ width: showInvigilators ? '22%' : '32%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Mevcut</th>
                   <th style={{ width: '7%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Gelen</th>
                   <th style={{ width: '7%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Gelm.</th>
                   <th style={{ width: '7%', border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Optik</th>
@@ -810,7 +741,7 @@ const OpticsCollection = () => {
               </tbody>
             </table>
 
-            {/* Sınav Bazlı Genel Özet Tablosu */}
+            {/* Sınav Bazlı Genel Toplam / Sınıf Kırılım Kutusu */}
             <div style={{ marginTop: '1rem' }}>
               <h4 style={{ margin: '0 0 0.4rem 0', fontSize: '10pt', fontWeight: 'bold', textTransform: 'uppercase' }}>
                 📋 Sınav Bazlı Genel Toplam Kutusu
@@ -818,9 +749,9 @@ const OpticsCollection = () => {
               <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '8.5pt', tableLayout: 'fixed' }}>
                 <thead>
                   <tr style={{ background: '#e2e8f0' }}>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '24%' }}>Sınav Adı</th>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '13%', textAlign: 'center' }}>Sınıf Seviyesi</th>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '41%', textAlign: 'center' }}>Toplam & Sınıf/Alan Kırılımı</th>
+                    <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '30%' }}>Sınav Adı</th>
+                    <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '16%', textAlign: 'center' }}>Sınıf Seviyesi</th>
+                    <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '32%', textAlign: 'center' }}>Toplam</th>
                     <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '11%', textAlign: 'center' }}>Gelen</th>
                     <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '11%', textAlign: 'center' }}>Gelemeyen</th>
                   </tr>
@@ -848,51 +779,6 @@ const OpticsCollection = () => {
                 </tbody>
               </table>
             </div>
-
-            {/* Karma Sınavlara Özel Sınıf Bazlı Gelen / Gelemeyen Kutusu */}
-            {mixedGradeAttendanceRows.length > 0 && (
-              <div style={{ marginTop: '1rem' }}>
-                <h4 style={{ margin: '0 0 0.4rem 0', fontSize: '10pt', fontWeight: 'bold', textTransform: 'uppercase' }}>
-                  📌 Karma Sınav — Sınıf Bazlı Gelen / Gelemeyen Tablosu
-                </h4>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '8.5pt', tableLayout: 'fixed' }}>
-                  <thead>
-                    <tr style={{ background: '#fef3c7' }}>
-                      <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '24%' }}>Sınav Adı</th>
-                      <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '13%', textAlign: 'center' }}>Sınıf</th>
-                      <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '22%', textAlign: 'center' }}>11–12. Sınıf Alan (EA/SAY)</th>
-                      <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '11%', textAlign: 'center' }}>Toplam</th>
-                      <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '15%', textAlign: 'center' }}>Gelen</th>
-                      <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '15%', textAlign: 'center' }}>Gelemeyen</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {mixedGradeAttendanceRows.map((mRow, mIdx) => (
-                      <tr key={mIdx} style={{ borderBottom: '1px solid #cbd5e1' }}>
-                        <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', fontWeight: '600', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {mRow.examTitle}
-                        </td>
-                        <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', fontWeight: 'bold' }}>
-                          {mRow.grade}
-                        </td>
-                        <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', color: '#475569' }}>
-                          {mRow.trackLabel}
-                        </td>
-                        <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', fontWeight: 'bold', color: '#0369a1' }}>
-                          {mRow.total}
-                        </td>
-                        <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', backgroundColor: '#fff' }}>
-                          &nbsp;
-                        </td>
-                        <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', backgroundColor: '#fff' }}>
-                          &nbsp;
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </>
         )}
 
