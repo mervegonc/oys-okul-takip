@@ -1085,6 +1085,7 @@ const ExamAttendanceLists = () => {
                 const defaultHeader = getDefaultHeaderTitle(roomDisplayStr, gradeSummary);
                 const currentHeader = customHeaderTitles[roomName] !== undefined ? customHeaderTitles[roomName] : defaultHeader;
 
+                const gradeGroups = {};
                 let totalCore = 0;
                 let totalExt = 0;
                 let roomEaCount = 0;
@@ -1103,8 +1104,20 @@ const ExamAttendanceLists = () => {
                     if (det.track === 'SAY') roomSayCount++;
                   }
 
+                  const gradeKey = String(det.grade || '').replace('.', '').trim() || 'Diğer';
                   const fullClass = det.grade && det.className ? `${det.grade}-${det.className}` : (det.className || 'Diğer');
                   roomClassTotals[fullClass] = (roomClassTotals[fullClass] || 0) + 1;
+
+                  if (!gradeGroups[gradeKey]) {
+                    gradeGroups[gradeKey] = { total: 0, ea: 0, say: 0, classes: {} };
+                  }
+                  gradeGroups[gradeKey].total += 1;
+                  gradeGroups[gradeKey].classes[fullClass] = (gradeGroups[gradeKey].classes[fullClass] || 0) + 1;
+
+                  if (gradeKey === '11' && examCategory === 'akademik_lise') {
+                    if (det.track === 'EA') gradeGroups[gradeKey].ea += 1;
+                    if (det.track === 'SAY') gradeGroups[gradeKey].say += 1;
+                  }
 
                   const sLang = String(det.secondLanguage || '').trim().toLocaleUpperCase('tr-TR');
                   if (sLang && sLang !== '-' && sLang !== 'YOK' && sLang !== 'BOŞ') {
@@ -1112,7 +1125,16 @@ const ExamAttendanceLists = () => {
                   }
                 });
 
-                const sortedClassNames = Object.keys(roomClassTotals).sort();
+                const sortedGradeKeys = Object.keys(gradeGroups).sort((a, b) => {
+                  const numA = parseInt(a, 10);
+                  const numB = parseInt(b, 10);
+                  if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+                  return a.localeCompare(b, 'tr');
+                });
+                const isMultiGradeRoom = sortedGradeKeys.length > 1;
+                const sortedClassNames = Object.keys(roomClassTotals).sort((a, b) =>
+                  a.localeCompare(b, 'tr', { numeric: true })
+                );
                 const showEnglishBreakdown =
                   (examCategory === 'sadece_ingilizce' || examCategory === 'ingilizce_ve_ikinci_dil') &&
                   (totalCore > 0 || totalExt > 0);
@@ -1268,27 +1290,79 @@ const ExamAttendanceLists = () => {
                       </tbody>
                     </table>
 
-                    <div style={{ marginTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                      {/* 1. Satır: Şube ve Akademik Alan Özetleri */}
-                      <div style={{ display: 'flex', gap: '0.4rem', fontSize: '8pt', fontWeight: 'bold', flexWrap: 'wrap', alignItems: 'center' }}>
-                        {examCategory === 'akademik_lise' && roomEaCount > 0 && roomSayCount > 0 && (
-                          <>
-                            <div style={{ border: '1px solid #333', padding: '0.2rem 0.5rem', borderRadius: '4px', background: '#e2e8f0' }}>
-                              EA = {roomEaCount}
-                            </div>
-                            <div style={{ border: '1px solid #333', padding: '0.2rem 0.5rem', borderRadius: '4px', background: '#f8fafc' }}>
-                              SAY = {roomSayCount}
-                            </div>
-                            <span style={{ color: '#888', fontWeight: 'normal' }}>|</span>
-                          </>
-                        )}
+                    <div style={{ marginTop: '0.35rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                      {/* 1. Satır: Sınıf Seviyesi / Şube ve Akademik Alan Özetleri */}
+                      {isMultiGradeRoom ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '8pt', fontWeight: 'bold' }}>
+                          {sortedGradeKeys.map(gKey => {
+                            const gData = gradeGroups[gKey];
+                            const gClasses = Object.keys(gData.classes)
+                              .sort((a, b) => a.localeCompare(b, 'tr', { numeric: true }))
+                              .map(cName => `${cName} = ${gData.classes[cName]}`)
+                              .join(' | ');
 
-                        {sortedClassNames.map(clsName => (
-                          <div key={clsName} style={{ border: '1px solid #64748b', padding: '0.2rem 0.5rem', borderRadius: '4px', background: '#f1f5f9' }}>
-                            {clsName} = {roomClassTotals[clsName]}
-                          </div>
-                        ))}
-                      </div>
+                            const showGrade11Track =
+                              gKey === '11' &&
+                              examCategory === 'akademik_lise' &&
+                              (gData.ea > 0 || gData.say > 0);
+
+                            return (
+                              <div
+                                key={gKey}
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  gap: '0.35rem',
+                                  alignItems: 'center',
+                                  border: '1px solid #64748b',
+                                  padding: '0.22rem 0.5rem',
+                                  borderRadius: '4px',
+                                  background: '#f8fafc'
+                                }}
+                              >
+                                <span style={{ background: '#e2e8f0', padding: '0.08rem 0.35rem', borderRadius: '3px' }}>
+                                  {gKey} = {gData.total}
+                                </span>
+                                <span style={{ color: '#334155' }}>Şube = {gData.total}</span>
+                                {gClasses && (
+                                  <>
+                                    <span style={{ color: '#94a3b8' }}>|</span>
+                                    <span style={{ fontWeight: '600', color: '#0f172a' }}>{gClasses}</span>
+                                  </>
+                                )}
+                                {showGrade11Track && (
+                                  <>
+                                    <span style={{ color: '#94a3b8' }}>|</span>
+                                    <span style={{ background: '#dbeafe', color: '#1e3a8a', padding: '0.08rem 0.35rem', borderRadius: '3px' }}>
+                                      EA = {gData.ea}, SAY = {gData.say}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', gap: '0.4rem', fontSize: '8pt', fontWeight: 'bold', flexWrap: 'wrap', alignItems: 'center' }}>
+                          {examCategory === 'akademik_lise' && roomEaCount > 0 && roomSayCount > 0 && (
+                            <>
+                              <div style={{ border: '1px solid #333', padding: '0.2rem 0.5rem', borderRadius: '4px', background: '#e2e8f0' }}>
+                                EA = {roomEaCount}
+                              </div>
+                              <div style={{ border: '1px solid #333', padding: '0.2rem 0.5rem', borderRadius: '4px', background: '#f8fafc' }}>
+                                SAY = {roomSayCount}
+                              </div>
+                              <span style={{ color: '#888', fontWeight: 'normal' }}>|</span>
+                            </>
+                          )}
+
+                          {sortedClassNames.map(clsName => (
+                            <div key={clsName} style={{ border: '1px solid #64748b', padding: '0.2rem 0.5rem', borderRadius: '4px', background: '#f1f5f9' }}>
+                              {clsName} = {roomClassTotals[clsName]}
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
                       {/* 2. Satır: Yabancı Dil / İngilizce Seviye Özetleri (sadece > 0 olanlar) */}
                       {(showEnglishBreakdown || showSecondLangBreakdown) && (
