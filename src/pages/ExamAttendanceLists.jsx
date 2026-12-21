@@ -1323,7 +1323,7 @@ const ExamAttendanceLists = () => {
                                 <span style={{ background: '#e2e8f0', padding: '0.08rem 0.35rem', borderRadius: '3px' }}>
                                   {gKey} = {gData.total}
                                 </span>
-                                <span style={{ color: '#334155' }}>Şube = {gData.total}</span>
+                               
                                 {gClasses && (
                                   <>
                                     <span style={{ color: '#94a3b8' }}>|</span>
