@@ -13,7 +13,10 @@ const OpticsCollection = () => {
   const [studentMap, setStudentMap] = useState({});
   const [loading, setLoading] = useState(false);
   const [showInvigilators, setShowInvigilators] = useState(true);
-  const [showEaSayBreakdown, setShowEaSayBreakdown] = useState(false);
+
+  // Sınıf seviyesine göre EA/SAY kırılım butonları
+  const [availableGrades, setAvailableGrades] = useState([]);
+  const [gradeBreakdownMap, setGradeBreakdownMap] = useState({});
 
   const compareNumericGrade = (a, b) => {
     const numA = Number(String(a).replace(/\D/g, ''));
@@ -31,8 +34,8 @@ const OpticsCollection = () => {
     });
   };
 
-  const normalizeRoomKey = (name) => {
-    return String(name || '')
+  const normalizeKey = (val) => {
+    return String(val || '')
       .trim()
       .toLocaleLowerCase('tr-TR')
       .replace(/\s+/g, ' ');
@@ -68,7 +71,7 @@ const OpticsCollection = () => {
 
   useEffect(() => {
     buildTablesFromRecords();
-  }, [rawDailyRecords, showEaSayBreakdown]);
+  }, [rawDailyRecords, gradeBreakdownMap]);
 
   const fetchInitialData = async () => {
     setLoading(true);
@@ -87,6 +90,29 @@ const OpticsCollection = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const resolveRoomInfo = (rawRoomId) => {
+    const rawStr = String(rawRoomId || '').trim();
+    const rawNorm = normalizeKey(rawStr);
+
+    const foundRoom = (rooms || []).find(r => {
+      const idNorm = normalizeKey(r.id);
+      const nameNorm = normalizeKey(r.name);
+      return (rawNorm && (idNorm === rawNorm || nameNorm === rawNorm));
+    });
+
+    if (foundRoom) {
+      return {
+        roomId: String(foundRoom.id),
+        roomName: String(foundRoom.name || rawStr || 'Tanımsız Salon').trim()
+      };
+    }
+
+    return {
+      roomId: rawStr,
+      roomName: rawStr || 'Tanımsız Salon'
+    };
   };
 
   const formatTrack = (track) => {
@@ -137,6 +163,12 @@ const OpticsCollection = () => {
     return num === 11 || num === 12;
   };
 
+  const isGradeBreakdownEnabled = (gradeStr, visibilityMap = gradeBreakdownMap) => {
+    if (!gradeStr) return false;
+    if (visibilityMap[gradeStr] !== undefined) return visibilityMap[gradeStr];
+    return isTrackEligibleGrade(gradeStr);
+  };
+
   const pickNonEmpty = (...vals) => {
     for (const v of vals) {
       if (v !== undefined && v !== null) {
@@ -152,7 +184,7 @@ const OpticsCollection = () => {
     const rawTc = String(st.tc || st.tc_no || st.tcNo || '').trim();
     const rawNo = String(st.no || st.student_no || st.studentNo || st.school_number || '').trim();
     const fName = String(st.firstName || st.first_name || st.ad || '').trim().toLowerCase();
-    const lName = String(st.lastName || st.lastName || st.soyad || '').trim().toLowerCase();
+    const lName = String(st.lastName || st.last_name || st.soyad || '').trim().toLowerCase();
     const fullNameKey = String(st.studentName || st.student_name || `${fName} ${lName}`).trim().toLowerCase();
 
     const dbSt =
@@ -220,13 +252,14 @@ const OpticsCollection = () => {
     return `${totalCount} [${sections.join(', ')}]`;
   };
 
-  const formatGradeTrackSuffix = (gradeTracksMap) => {
-    if (!showEaSayBreakdown || !gradeTracksMap) return '';
+  const formatGradeTrackSuffix = (gradeTracksMap, visibilityMap = gradeBreakdownMap) => {
+    if (!gradeTracksMap) return '';
     const grades = Object.keys(gradeTracksMap).sort(compareNumericGrade);
     const parts = [];
 
     grades.forEach(g => {
       if (!isTrackEligibleGrade(g)) return;
+      if (!isGradeBreakdownEnabled(g, visibilityMap)) return;
       const t = gradeTracksMap[g];
       const items = [];
       if (t.ea > 0) items.push(`${t.ea} EA`);
@@ -239,11 +272,12 @@ const OpticsCollection = () => {
     return parts.length > 0 ? `[${parts.join(' | ')}]` : '';
   };
 
-  const resolveRoomInvigilator = (invMapForExam, roomName, rawRoomId) => {
+  const resolveRoomInvigilator = (invMapForExam, roomName, roomId, rawRoomId) => {
     if (!invMapForExam) return '-';
     const candidates = [
-      normalizeRoomKey(roomName),
-      normalizeRoomKey(rawRoomId)
+      normalizeKey(roomName),
+      normalizeKey(roomId),
+      normalizeKey(rawRoomId)
     ].filter(Boolean);
 
     for (const key of candidates) {
@@ -255,6 +289,7 @@ const OpticsCollection = () => {
   const loadDailyExamRecords = async () => {
     if (!selectedDate) {
       setRawDailyRecords([]);
+      setAvailableGrades([]);
       return;
     }
 
@@ -267,6 +302,7 @@ const OpticsCollection = () => {
 
       if (targetExams.length === 0) {
         setRawDailyRecords([]);
+        setAvailableGrades([]);
         setLoading(false);
         return;
       }
@@ -290,19 +326,27 @@ const OpticsCollection = () => {
       (invigilatorRows || []).forEach(row => {
         const exKey = String(row.exam_id);
         if (!invigilatorsByExam[exKey]) invigilatorsByExam[exKey] = {};
-        const rKey = normalizeRoomKey(row.room_name);
-        if (rKey) {
-          const existing = invigilatorsByExam[exKey][rKey];
-          const incoming = String(row.invigilator_name || '').trim();
-          if (incoming && !existing) {
-            invigilatorsByExam[exKey][rKey] = incoming;
-          } else if (incoming && existing && !existing.includes(incoming)) {
-            invigilatorsByExam[exKey][rKey] = `${existing}, ${incoming}`;
+        const rKey = normalizeKey(row.room_name);
+        const incoming = String(row.invigilator_name || '').trim();
+        if (!rKey || !incoming) return;
+
+        // Eğer room_name UUID ise bağlı salonun adını da anahtar olarak ekle
+        const resolved = resolveRoomInfo(row.room_name);
+        const keys = new Set([rKey, normalizeKey(resolved.roomName), normalizeKey(resolved.roomId)]);
+
+        keys.forEach(k => {
+          if (!k) return;
+          const existing = invigilatorsByExam[exKey][k];
+          if (!existing) {
+            invigilatorsByExam[exKey][k] = incoming;
+          } else if (!existing.includes(incoming)) {
+            invigilatorsByExam[exKey][k] = `${existing}, ${incoming}`;
           }
-        }
+        });
       });
 
       const records = [];
+      const foundGradesSet = new Set();
 
       targetExams.forEach(exam => {
         const plan = plansData?.find(p => String(p.exam_id) === String(exam.id));
@@ -324,6 +368,7 @@ const OpticsCollection = () => {
         assignments.forEach(st => {
           const det = getStudentDetails(st, freshMap);
           if (det.grade) {
+            foundGradesSet.add(det.grade);
             examGradesSet.add(det.grade);
             examGradeTotals[det.grade] = (examGradeTotals[det.grade] || 0) + 1;
             if (!isLangExam && isTrackEligibleGrade(det.grade)) {
@@ -334,26 +379,24 @@ const OpticsCollection = () => {
           }
 
           const rawRoomId = st.roomId || st.room_id || st.salon_id || st.roomName || st.room_name || st.salon;
-          let roomName = rawRoomId || 'Tanımsız Salon';
+          const { roomId, roomName } = resolveRoomInfo(rawRoomId);
+          const groupKey = normalizeKey(roomId || roomName) || 'tanimsiz';
 
-          if (rooms.length > 0 && rawRoomId) {
-            const foundDbRoom = rooms.find(r => String(r.id) === String(rawRoomId) || String(r.name) === String(rawRoomId));
-            if (foundDbRoom && foundDbRoom.name) roomName = foundDbRoom.name;
+          if (!roomGroups[groupKey]) {
+            roomGroups[groupKey] = { roomId, roomName, rawRoomId, students: [] };
           }
-
-          if (!roomGroups[roomName]) {
-            roomGroups[roomName] = { students: [], rawRoomId };
-          }
-          roomGroups[roomName].students.push(st);
+          roomGroups[groupKey].students.push(st);
         });
 
         const sortedExamGrades = Array.from(examGradesSet).sort(compareNumericGrade);
         const isMultiGradeExam = sortedExamGrades.length > 1;
-        const sortedRoomNames = Object.keys(roomGroups).sort(compareNaturalTr);
+        const sortedGroupKeys = Object.keys(roomGroups).sort((a, b) =>
+          compareNaturalTr(roomGroups[a].roomName, roomGroups[b].roomName)
+        );
         const examInvMap = invigilatorsByExam[String(exam.id)] || {};
 
-        const roomEntries = sortedRoomNames.map(roomName => {
-          const { students: roomStudents, rawRoomId } = roomGroups[roomName];
+        const roomEntries = sortedGroupKeys.map(groupKey => {
+          const { roomId, roomName, rawRoomId, students: roomStudents } = roomGroups[groupKey];
           const gradesSet = new Set();
           const gradeCounts = {};
           const gradeTracks = {};
@@ -384,7 +427,7 @@ const OpticsCollection = () => {
 
           const sortedRoomGrades = Array.from(gradesSet).sort(compareNumericGrade);
           const gradeLevelStr = sortedRoomGrades.length > 0 ? `${sortedRoomGrades.join('-')}. Sınıf` : 'Lise';
-          const invigilatorName = resolveRoomInvigilator(examInvMap, roomName, rawRoomId);
+          const invigilatorName = resolveRoomInvigilator(examInvMap, roomName, roomId, rawRoomId);
 
           return {
             roomName: roomName.toUpperCase(),
@@ -411,6 +454,15 @@ const OpticsCollection = () => {
         });
       });
 
+      const sortedAvailableGrades = Array.from(foundGradesSet).sort(compareNumericGrade);
+      setAvailableGrades(sortedAvailableGrades);
+      setGradeBreakdownMap(prev => {
+        const next = { ...prev };
+        sortedAvailableGrades.forEach(g => {
+          if (next[g] === undefined) next[g] = isTrackEligibleGrade(g);
+        });
+        return next;
+      });
       setRawDailyRecords(records);
     } catch (err) {
       console.error('Optik liste işlenirken hata:', err);
@@ -510,6 +562,13 @@ const OpticsCollection = () => {
 
     setExamDetailsData(tableRows);
     setExamSummaryData(summaryRows);
+  };
+
+  const toggleGradeBreakdown = (gradeStr) => {
+    setGradeBreakdownMap(prev => ({
+      ...prev,
+      [gradeStr]: !isGradeBreakdownEnabled(gradeStr, prev)
+    }));
   };
 
   const handlePrint = () => {
@@ -616,23 +675,6 @@ const OpticsCollection = () => {
 
             <button
               type="button"
-              onClick={() => setShowEaSayBreakdown(prev => !prev)}
-              style={{
-                padding: '0.55rem 0.95rem',
-                background: showEaSayBreakdown ? '#4f46e5' : '#94a3b8',
-                color: '#fff',
-                border: 'none',
-                borderRadius: '6px',
-                fontWeight: 'bold',
-                cursor: 'pointer',
-                fontSize: '0.88rem'
-              }}
-            >
-              {showEaSayBreakdown ? '✓ EA/SAY Göster' : '✕ EA/SAY Gizli'}
-            </button>
-
-            <button
-              type="button"
               onClick={() => setShowInvigilators(prev => !prev)}
               style={{
                 padding: '0.55rem 0.95rem',
@@ -665,6 +707,39 @@ const OpticsCollection = () => {
             </button>
           </div>
         </div>
+
+        {availableGrades.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', paddingTop: '0.6rem', borderTop: '1px solid #e2e8f0' }}>
+            <span style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#334155', marginRight: '0.2rem' }}>
+              Sınıf Kırılım Detayı (EA/SAY):
+            </span>
+            {availableGrades.map(gradeStr => {
+              const isEnabled = isGradeBreakdownEnabled(gradeStr);
+              const eligible = isTrackEligibleGrade(gradeStr);
+              return (
+                <button
+                  key={gradeStr}
+                  type="button"
+                  onClick={() => toggleGradeBreakdown(gradeStr)}
+                  style={{
+                    padding: '0.35rem 0.75rem',
+                    background: isEnabled ? '#4f46e5' : '#94a3b8',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '5px',
+                    fontWeight: 'bold',
+                    cursor: 'pointer',
+                    fontSize: '0.82rem',
+                    opacity: eligible ? 1 : 0.75
+                  }}
+                  title={eligible ? 'EA/SAY kırılımını aç/kapat' : 'Bu sınıf seviyesinde EA/SAY ayrımı yok'}
+                >
+                  {isEnabled ? `✓ ${gradeStr}. Sınıf EA/SAY` : `✕ ${gradeStr}. Sınıf EA/SAY`}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="print-area" style={{ background: '#fff', padding: '1.2rem', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
