@@ -8,10 +8,17 @@ import {
   FaDoorOpen,
   FaUserCheck,
   FaUpload,
+  FaTable,
   FaTrash,
-  FaCheckCircle,
-  FaPlus
+  FaCheckCircle
 } from 'react-icons/fa';
+
+const DATES = [
+  { iso: '2027-01-09', label: '9 Ocak 2027' },
+  { iso: '2027-01-10', label: '10 Ocak 2027' }
+];
+const SESSIONS = [1, 2, 3];
+const SESSION_TIMES = { 1: '09:00', 2: '12:00', 3: '15:00' };
 
 const normalizeRoomKey = (val) =>
   String(val || '')
@@ -40,7 +47,8 @@ const extractSurname = (fullName) => {
   return parts.length > 1 ? parts[parts.length - 1] : (parts[0] || '');
 };
 
-const trSort = (a, b) => String(a || '').localeCompare(String(b || ''), 'tr', { sensitivity: 'base' });
+const trSort = (a, b) =>
+  String(a || '').localeCompare(String(b || ''), 'tr', { numeric: true, sensitivity: 'base' });
 
 const formatDateTr = (isoDate) => {
   if (!isoDate) return '-';
@@ -49,7 +57,8 @@ const formatDateTr = (isoDate) => {
 };
 
 const CandidateExamManager = () => {
-  const [activeTab, setActiveTab] = useState('attendance'); // 'upload' | 'attendance' | 'door' | 'invigilators'
+  // 'attendance' | 'door' | 'invigilators' | 'optics' | 'upload'
+  const [activeTab, setActiveTab] = useState('invigilators');
   const [records, setRecords] = useState([]);
   const [invigilators, setInvigilators] = useState([]);
   const [sessionFee, setSessionFee] = useState(500);
@@ -62,10 +71,17 @@ const CandidateExamManager = () => {
   const [filterGrade, setFilterGrade] = useState('ALL');
   const [filterRoom, setFilterRoom] = useState('ALL');
 
-  const [invRoomKey, setInvRoomKey] = useState('');
-  const [invName, setInvName] = useState('');
-  const [invRole, setInvRole] = useState('Gözetmen');
+  // Gözetmen matrisi seçili hücre
+  const [selectedSlot, setSelectedSlot] = useState({
+    date: '2027-01-09',
+    sessionNo: 1,
+    roomKey: ''
+  });
+  const [invNameInput, setInvNameInput] = useState('');
+  const [invRoleInput, setInvRoleInput] = useState('Gözetmen');
 
+  // Yoklama başlık override
+  const [customTitles, setCustomTitles] = useState({});
   const [replaceExisting, setReplaceExisting] = useState(true);
 
   const loadAll = async () => {
@@ -133,10 +149,7 @@ const CandidateExamManager = () => {
             room_key: normalizeRoomKey(roomRaw),
             seat_no: String(r['Sıra No'] || '').trim(),
             entry_doc_status: String(r['Giriş Belgesi'] || '').trim(),
-            attendance_status:
-              r['Yoklama'] && String(r['Yoklama']).trim() !== 'Girilmedi'
-                ? String(r['Yoklama']).trim()
-                : 'Girilmedi',
+            attendance_status: 'ELLE',
             score: r['Puan'] === '' ? null : Number(r['Puan']),
             result_status: String(r['Sonuç'] || '').trim()
           };
@@ -168,37 +181,64 @@ const CandidateExamManager = () => {
     }
   };
 
-  const sessionRooms = useMemo(() => {
+  // Tarih + Seans bazında salon özetleri (kapasite, sınıf, gözetmenler)
+  const slotRoomsMap = useMemo(() => {
     const map = new Map();
-    records
-      .filter((r) => r.session_date === filterDate && String(r.session_no) === String(filterSession))
-      .forEach((r) => {
-        if (!map.has(r.room_key)) {
-          map.set(r.room_key, { room_key: r.room_key, room_label: r.room_raw, count: 0 });
-        }
-        map.get(r.room_key).count += 1;
+    records.forEach((r) => {
+      const key = `${r.session_date}__${r.session_no}__${r.room_key}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          session_date: r.session_date,
+          session_no: Number(r.session_no),
+          room_key: r.room_key,
+          room_label: r.room_raw,
+          time_range: r.time_range || SESSION_TIMES[r.session_no] || '',
+          grades: new Set(),
+          count: 0
+        });
+      }
+      const item = map.get(key);
+      item.count += 1;
+      if (r.grade) item.grades.add(String(r.grade).trim());
+    });
+    return map;
+  }, [records]);
+
+  const getRoomsForSlot = (isoDate, sessionNo) => {
+    return Array.from(slotRoomsMap.values())
+      .filter((x) => x.session_date === isoDate && Number(x.session_no) === Number(sessionNo))
+      .sort((a, b) => trSort(a.room_key, b.room_key))
+      .map((x) => {
+        const gradesArr = Array.from(x.grades).sort(trSort);
+        const slotInv = invigilators.filter(
+          (inv) =>
+            inv.session_date === isoDate &&
+            Number(inv.session_no) === Number(sessionNo) &&
+            inv.room_key === x.room_key
+        );
+        return { ...x, gradesArr, invigilators: slotInv };
       });
-    return Array.from(map.values()).sort((a, b) => trSort(a.room_key, b.room_key));
-  }, [records, filterDate, filterSession]);
+  };
+
+  const sessionRooms = useMemo(
+    () => getRoomsForSlot(filterDate, Number(filterSession)),
+    [slotRoomsMap, invigilators, filterDate, filterSession]
+  );
 
   const gradesInSession = useMemo(() => {
-    const set = new Set(
-      records
-        .filter((r) => r.session_date === filterDate && String(r.session_no) === String(filterSession))
-        .map((r) => r.grade)
-        .filter(Boolean)
-    );
-    return Array.from(set).sort((a, b) => Number(a) - Number(b));
-  }, [records, filterDate, filterSession]);
+    const set = new Set();
+    sessionRooms.forEach((rm) => rm.gradesArr.forEach((g) => set.add(g)));
+    return Array.from(set).sort(trSort);
+  }, [sessionRooms]);
 
-  // Salon bazlı gruplanmış, soyad sıralı aday listeleri
+  // Salon bazlı gruplanmış, SIRA NO'ya göre sıralı ve tekrarlı sıra no engelli listeler
   const roomGroups = useMemo(() => {
     const groups = new Map();
     records
       .filter((r) => {
         if (r.session_date !== filterDate) return false;
         if (String(r.session_no) !== String(filterSession)) return false;
-        if (filterGrade !== 'ALL' && r.grade !== filterGrade) return false;
+        if (filterGrade !== 'ALL' && String(r.grade) !== String(filterGrade)) return false;
         if (filterRoom !== 'ALL' && r.room_key !== filterRoom) return false;
         return true;
       })
@@ -207,8 +247,7 @@ const CandidateExamManager = () => {
           groups.set(r.room_key, {
             room_key: r.room_key,
             room_label: r.room_raw,
-            time_range: r.time_range,
-            session_label: r.session_label,
+            time_range: r.time_range || SESSION_TIMES[r.session_no] || '',
             students: []
           });
         }
@@ -218,48 +257,80 @@ const CandidateExamManager = () => {
     return Array.from(groups.values())
       .sort((a, b) => trSort(a.room_key, b.room_key))
       .map((g) => {
+        // 1) Sıra numarasına göre sırala
         const sorted = [...g.students].sort((a, b) => {
-          const s = trSort(a.surname, b.surname);
-          return s !== 0 ? s : trSort(a.full_name, b.full_name);
+          const nA = parseInt(String(a.seat_no || '').replace(/\D/g, ''), 10);
+          const nB = parseInt(String(b.seat_no || '').replace(/\D/g, ''), 10);
+          if (!Number.isNaN(nA) && !Number.isNaN(nB) && nA !== nB) return nA - nB;
+          const s = trSort(a.seat_no, b.seat_no);
+          return s !== 0 ? s : trSort(a.surname, b.surname);
         });
-        const grades = Array.from(new Set(sorted.map((s) => s.grade).filter(Boolean))).sort(
-          (a, b) => Number(a) - Number(b)
-        );
-        const presentCount = sorted.filter((s) => s.attendance_status === 'Geldi').length;
-        const absentCount = sorted.filter((s) => s.attendance_status === 'Gelmedi').length;
+
+        // 2) Aynı sıra numarası iki kez yazılmasın: tekrarlayan seat_no'yu işaretle/tekilleştir
+        const seenSeats = new Set();
+        const duplicateSeats = new Set();
+        const uniqueStudents = sorted.map((st, idx) => {
+          const rawSeat = String(st.seat_no || '').trim();
+          const seatKey = rawSeat || `__auto_${idx + 1}`;
+          if (seenSeats.has(seatKey)) {
+            duplicateSeats.add(rawSeat);
+            return null;
+          }
+          seenSeats.add(seatKey);
+          return { ...st, displaySeatNo: rawSeat || String(idx + 1) };
+        }).filter(Boolean);
+
+        const gradeCounts = {};
+        uniqueStudents.forEach((s) => {
+          const gk = s.grade ? `${s.grade}. Sınıf` : 'Diğer';
+          gradeCounts[gk] = (gradeCounts[gk] || 0) + 1;
+        });
+
         const slotInv = invigilators.filter(
           (i) =>
             i.session_date === filterDate &&
-            String(i.session_no) === String(filterSession) &&
+            Number(i.session_no) === Number(filterSession) &&
             i.room_key === g.room_key
         );
-        return { ...g, students: sorted, grades, presentCount, absentCount, invigilators: slotInv };
+
+        return {
+          ...g,
+          students: uniqueStudents,
+          duplicateSeats: Array.from(duplicateSeats),
+          gradeCounts,
+          invigilators: slotInv
+        };
       });
   }, [records, filterDate, filterSession, filterGrade, filterRoom, invigilators]);
 
-  const handleAttendanceChange = async (id, nextStatus) => {
-    setRecords((prev) => prev.map((r) => (r.id === id ? { ...r, attendance_status: nextStatus } : r)));
-    await supabase.from('candidate_exam_records').update({ attendance_status: nextStatus }).eq('id', id);
+  // Gözetmen atama (matriste hücreye tıklayınca)
+  const handleSelectSlot = (isoDate, sessionNo, room) => {
+    setSelectedSlot({ date: isoDate, sessionNo, roomKey: room.room_key });
+    setInvNameInput('');
   };
 
-  const handleAddInvigilator = async (e) => {
+  const handleAssignInvigilator = async (e) => {
     e.preventDefault();
-    if (!invRoomKey || !invName.trim()) return;
-    const roomObj = sessionRooms.find((x) => x.room_key === invRoomKey);
-    const payload = {
-      session_date: filterDate,
-      session_no: Number(filterSession),
-      room_key: invRoomKey,
-      room_label: roomObj?.room_label || invRoomKey,
-      invigilator_name: invName.trim(),
-      role_type: invRole
-    };
-    const { error } = await supabase.from('candidate_room_invigilators').insert([payload]);
+    if (!selectedSlot.roomKey || !invNameInput.trim()) return;
+    const roomObj = slotRoomsMap.get(
+      `${selectedSlot.date}__${selectedSlot.sessionNo}__${selectedSlot.roomKey}`
+    );
+    const { error } = await supabase.from('candidate_room_invigilators').insert([
+      {
+        session_date: selectedSlot.date,
+        session_no: Number(selectedSlot.sessionNo),
+        room_key: selectedSlot.roomKey,
+        room_label: roomObj?.room_label || selectedSlot.roomKey,
+        invigilator_name: invNameInput.trim(),
+        role_type: invRoleInput
+      }
+    ]);
     if (error) {
       setStatusMsg(`Gözetmen eklenemedi: ${error.message}`);
       return;
     }
-    setInvName('');
+    setInvNameInput('');
+    setStatusMsg('Gözetmen atandı.');
     await loadAll();
   };
 
@@ -278,9 +349,7 @@ const CandidateExamManager = () => {
     const map = new Map();
     invigilators.forEach((inv) => {
       const key = inv.invigilator_name.trim();
-      if (!map.has(key)) {
-        map.set(key, { name: key, sessions: 0, signed: 0 });
-      }
+      if (!map.has(key)) map.set(key, { name: key, sessions: 0, signed: 0 });
       const item = map.get(key);
       item.sessions += 1;
       if (inv.signed_at) item.signed += 1;
@@ -290,36 +359,32 @@ const CandidateExamManager = () => {
       .sort((a, b) => trSort(a.name, b.name));
   }, [invigilators, sessionFee]);
 
-  const currentSlotInvigilators = invigilators.filter(
-    (i) => i.session_date === filterDate && String(i.session_no) === String(filterSession)
-  );
-
   const tabBtnStyle = (key) => ({
-    padding: '0.55rem 0.95rem',
+    padding: '0.52rem 0.9rem',
     borderRadius: '8px',
-    border: activeTab === key ? '1px solid #1e293b' : '1px solid #cbd5e1',
-    background: activeTab === key ? '#1e293b' : '#ffffff',
+    border: activeTab === key ? '1px solid #0f172a' : '1px solid #cbd5e1',
+    background: activeTab === key ? '#0f172a' : '#ffffff',
     color: activeTab === key ? '#ffffff' : '#334155',
-    fontWeight: 600,
-    fontSize: '0.88rem',
+    fontWeight: 700,
+    fontSize: '0.85rem',
     cursor: 'pointer',
     display: 'inline-flex',
     alignItems: 'center',
-    gap: '0.45rem'
+    gap: '0.4rem'
   });
 
   const selectStyle = {
-    padding: '0.45rem 0.7rem',
+    padding: '0.42rem 0.68rem',
     borderRadius: '8px',
     border: '1px solid #cbd5e1',
     background: '#ffffff',
     fontWeight: 600,
-    fontSize: '0.86rem',
+    fontSize: '0.85rem',
     color: '#0f172a'
   };
 
   return (
-    <div style={{ padding: '1.25rem', maxWidth: '1360px', margin: '0 auto', fontFamily: 'Inter, Segoe UI, sans-serif', color: '#0f172a' }}>
+    <div style={{ padding: '1.2rem', maxWidth: '1420px', margin: '0 auto', fontFamily: 'Inter, Segoe UI, sans-serif', color: '#0f172a' }}>
       <style>{`
         @media print {
           body * { visibility: hidden; }
@@ -332,7 +397,7 @@ const CandidateExamManager = () => {
             margin: 0 !important;
             padding: 0 !important;
           }
-          @page { size: A4 portrait; margin: 8mm; }
+          @page { size: A4 portrait; margin: 7mm; }
           .no-print { display: none !important; }
           .room-sheet {
             break-inside: avoid;
@@ -353,132 +418,96 @@ const CandidateExamManager = () => {
             font-size: 8.5pt !important;
             color: #000 !important;
           }
-          th { background: #e2e8f0 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          th { background: #e5e7eb !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         }
       `}</style>
 
-      {/* Üst Kontrol Paneli */}
+      {/* Üst Kontrol Kartı */}
       <div
         className="no-print"
         style={{
           background: '#ffffff',
           border: '1px solid #e2e8f0',
-          borderRadius: '14px',
-          padding: '1.1rem 1.3rem',
-          boxShadow: '0 4px 12px rgba(15,23,42,0.05)',
-          marginBottom: '1rem'
+          borderRadius: '12px',
+          padding: '1rem 1.25rem',
+          marginBottom: '1rem',
+          boxShadow: '0 2px 8px rgba(15,23,42,0.04)'
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.8rem', marginBottom: '0.9rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.8rem' }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800 }}>
-              Aday Sınavı Yönetimi (Geçici / Bağımsız)
+            <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>
+              Aday Sınavı Yönetimi (9–10 Ocak 2027)
             </h2>
-            <div style={{ fontSize: '0.84rem', color: '#64748b', marginTop: '0.2rem' }}>
-              Toplam kayıt: <strong>{records.length}</strong> · Seçili seans salonu: <strong>{sessionRooms.length}</strong>
+            <div style={{ fontSize: '0.83rem', color: '#64748b', marginTop: '0.2rem' }}>
+              Kayıt: <strong>{records.length}</strong> · Atanan gözetmen: <strong>{invigilators.length}</strong>
               {statusMsg ? ` · ${statusMsg}` : loading ? ' · Yükleniyor...' : ''}
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <button type="button" onClick={() => setActiveTab('upload')} style={tabBtnStyle('upload')}>
-              <FaUpload /> Excel Yükle
-            </button>
-            <button type="button" onClick={() => setActiveTab('attendance')} style={tabBtnStyle('attendance')}>
-              <FaClipboardList /> Salon Yoklama
-            </button>
-            <button type="button" onClick={() => setActiveTab('door')} style={tabBtnStyle('door')}>
-              <FaDoorOpen /> Kapı Listesi (TC&apos;siz)
-            </button>
-            <button type="button" onClick={() => setActiveTab('invigilators')} style={tabBtnStyle('invigilators')}>
-              <FaUserCheck /> Gözetmen &amp; İmza/Ücret
-            </button>
+          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <button type="button" onClick={() => setActiveTab('upload')} style={tabBtnStyle('upload')}><FaUpload /> Excel Yükle</button>
+            <button type="button" onClick={() => setActiveTab('invigilators')} style={tabBtnStyle('invigilators')}><FaUserCheck /> Gözetmen Matrisi</button>
+            <button type="button" onClick={() => setActiveTab('attendance')} style={tabBtnStyle('attendance')}><FaClipboardList /> Salon Yoklama</button>
+            <button type="button" onClick={() => setActiveTab('door')} style={tabBtnStyle('door')}><FaDoorOpen /> Kapı Listesi</button>
+            <button type="button" onClick={() => setActiveTab('optics')} style={tabBtnStyle('optics')}><FaTable /> Optik Toplama</button>
             <button
               type="button"
               onClick={() => window.print()}
-              style={{
-                padding: '0.55rem 1rem',
-                borderRadius: '8px',
-                border: 'none',
-                background: '#0f172a',
-                color: '#fff',
-                fontWeight: 700,
-                fontSize: '0.88rem',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.45rem'
-              }}
+              style={{ padding: '0.52rem 0.95rem', borderRadius: '8px', border: 'none', background: '#2563eb', color: '#fff', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
             >
-              <FaPrint /> Form Yazdır
+              <FaPrint /> Yazdır
             </button>
           </div>
         </div>
 
-        {/* Filtre Çubuğu */}
-        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', paddingTop: '0.75rem', borderTop: '1px solid #f1f5f9' }}>
-          <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
-            Gün:{' '}
-            <select value={filterDate} onChange={(e) => { setFilterDate(e.target.value); setFilterRoom('ALL'); }} style={selectStyle}>
-              <option value="2027-01-09">09.01.2027</option>
-              <option value="2027-01-10">10.01.2027</option>
-            </select>
-          </label>
-
-          <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
-            Seans:{' '}
-            <select value={filterSession} onChange={(e) => { setFilterSession(e.target.value); setFilterRoom('ALL'); }} style={selectStyle}>
-              <option value="1">1. Seans (09:00)</option>
-              <option value="2">2. Seans (12:00)</option>
-              <option value="3">3. Seans (15:00)</option>
-            </select>
-          </label>
-
-          {(activeTab === 'attendance' || activeTab === 'door') && (
-            <>
-              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
-                Sınıf:{' '}
-                <select value={filterGrade} onChange={(e) => setFilterGrade(e.target.value)} style={selectStyle}>
-                  <option value="ALL">Tümü</option>
-                  {gradesInSession.map((g) => (
-                    <option key={g} value={g}>{g}. Sınıf</option>
-                  ))}
-                </select>
-              </label>
-
-              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
-                Salon:{' '}
-                <select value={filterRoom} onChange={(e) => setFilterRoom(e.target.value)} style={selectStyle}>
-                  <option value="ALL">Tüm Salonlar (Ayrı Form)</option>
-                  {sessionRooms.map((rm) => (
-                    <option key={rm.room_key} value={rm.room_key}>{rm.room_label} ({rm.count})</option>
-                  ))}
-                </select>
-              </label>
-
-              <label style={{ fontSize: '0.84rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.35rem', marginLeft: 'auto' }}>
-                <input
-                  type="checkbox"
-                  checked={pageBreakPerRoom}
-                  onChange={(e) => setPageBreakPerRoom(e.target.checked)}
-                />
-                Yazdırmada her salon ayrı sayfa
-              </label>
-            </>
-          )}
-        </div>
+        {(activeTab === 'attendance' || activeTab === 'door' || activeTab === 'optics') && (
+          <div style={{ display: 'flex', gap: '0.7rem', flexWrap: 'wrap', alignItems: 'center', paddingTop: '0.7rem', borderTop: '1px solid #f1f5f9' }}>
+            <label style={{ fontSize: '0.83rem', fontWeight: 700 }}>
+              Gün:{' '}
+              <select value={filterDate} onChange={(e) => { setFilterDate(e.target.value); setFilterRoom('ALL'); }} style={selectStyle}>
+                {DATES.map((d) => <option key={d.iso} value={d.iso}>{d.label}</option>)}
+              </select>
+            </label>
+            {activeTab !== 'optics' && (
+              <>
+                <label style={{ fontSize: '0.83rem', fontWeight: 700 }}>
+                  Seans:{' '}
+                  <select value={filterSession} onChange={(e) => { setFilterSession(e.target.value); setFilterRoom('ALL'); }} style={selectStyle}>
+                    {SESSIONS.map((s) => <option key={s} value={s}>{s}. Seans ({SESSION_TIMES[s]})</option>)}
+                  </select>
+                </label>
+                <label style={{ fontSize: '0.83rem', fontWeight: 700 }}>
+                  Sınıf:{' '}
+                  <select value={filterGrade} onChange={(e) => setFilterGrade(e.target.value)} style={selectStyle}>
+                    <option value="ALL">Tümü</option>
+                    {gradesInSession.map((g) => <option key={g} value={g}>{g}. Sınıf</option>)}
+                  </select>
+                </label>
+                <label style={{ fontSize: '0.83rem', fontWeight: 700 }}>
+                  Salon:{' '}
+                  <select value={filterRoom} onChange={(e) => setFilterRoom(e.target.value)} style={selectStyle}>
+                    <option value="ALL">Tüm Salonlar (Ayrı Form)</option>
+                    {sessionRooms.map((rm) => <option key={rm.room_key} value={rm.room_key}>{rm.room_label} ({rm.count})</option>)}
+                  </select>
+                </label>
+                <label style={{ fontSize: '0.83rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.35rem', marginLeft: 'auto' }}>
+                  <input type="checkbox" checked={pageBreakPerRoom} onChange={(e) => setPageBreakPerRoom(e.target.checked)} />
+                  Her salon ayrı sayfa
+                </label>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* EXCEL YÜKLEME */}
       {activeTab === 'upload' && (
-        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1.5rem' }}>
+        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.4rem' }}>
           <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <FaFileExcel style={{ color: '#16a34a' }} /> Excel Dosyasını Ayrı Tabloya Yükle
+            <FaFileExcel style={{ color: '#16a34a' }} /> Aday Sınavı Excel Yükle
           </h3>
-          <p style={{ color: '#64748b', fontSize: '0.9rem' }}>
-            Yüklenen dosya mevcut <code>students</code> ve <code>exams</code> tablolarına dokunmadan <code>candidate_exam_records</code> tablosuna aktarılır.
-          </p>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem', fontWeight: 600, fontSize: '0.9rem' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.9rem', fontWeight: 600, fontSize: '0.9rem' }}>
             <input type="checkbox" checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} />
             Mevcut aday sınavı kayıtlarını temizleyip yeniden yükle
           </label>
@@ -486,240 +515,352 @@ const CandidateExamManager = () => {
         </div>
       )}
 
-      {/* YAZDIRILABİLİR ALAN: SALON BAZLI YOKLAMA / KAPI / GÖZETMEN */}
-      <div className="cand-print-area">
-        {(activeTab === 'attendance' || activeTab === 'door') && (
-          roomGroups.length === 0 ? (
-            <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '2.5rem', textAlign: 'center', color: '#64748b' }}>
-              Seçilen gün ve seansta görüntülenecek salon kaydı bulunamadı.
+      {/* GÖZETMEN MATRİSİ: Soldan sağa 9 Ocak (1-2-3) ve 10 Ocak (1-2-3) */}
+      {activeTab === 'invigilators' && (
+        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.25rem', display: 'grid', gap: '1.25rem' }}>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+              <thead>
+                <tr>
+                  {DATES.map((d) => (
+                    <th key={d.iso} colSpan={3} style={{ border: '1px solid #0f172a', padding: '8px', background: d.iso === '2027-01-09' ? '#dbeafe' : '#fef3c7', textAlign: 'center', fontWeight: 800 }}>
+                      {d.label}
+                    </th>
+                  ))}
+                </tr>
+                <tr>
+                  {DATES.flatMap((d) =>
+                    SESSIONS.map((s) => (
+                      <th key={`${d.iso}-${s}`} style={{ border: '1px solid #334155', padding: '6px', background: '#f8fafc', textAlign: 'center', width: '16.66%' }}>
+                        {s}. Seans ({SESSION_TIMES[s]})
+                      </th>
+                    ))
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  {DATES.flatMap((d) =>
+                    SESSIONS.map((s) => {
+                      const rooms = getRoomsForSlot(d.iso, s);
+                      return (
+                        <td key={`cell-${d.iso}-${s}`} style={{ border: '1px solid #cbd5e1', padding: '0.55rem', verticalAlign: 'top', background: '#fcfcfd' }}>
+                          {rooms.length === 0 ? (
+                            <div style={{ color: '#94a3b8', fontSize: '0.78rem', textAlign: 'center', padding: '1rem 0' }}>Salon yok</div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                              {rooms.map((rm) => {
+                                const isSelected =
+                                  selectedSlot.date === d.iso &&
+                                  Number(selectedSlot.sessionNo) === s &&
+                                  selectedSlot.roomKey === rm.room_key;
+                                const hasInv = rm.invigilators.length > 0;
+                                return (
+                                  <div
+                                    key={rm.room_key}
+                                    onClick={() => handleSelectSlot(d.iso, s, rm)}
+                                    style={{
+                                      border: isSelected ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                                      borderRadius: '8px',
+                                      padding: '0.5rem 0.6rem',
+                                      background: isSelected ? '#eff6ff' : hasInv ? '#f0fdf4' : '#ffffff',
+                                      cursor: 'pointer'
+                                    }}
+                                  >
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 800 }}>
+                                      <span>{rm.room_label}</span>
+                                      <span style={{ fontSize: '0.75rem', background: '#e2e8f0', padding: '1px 6px', borderRadius: '999px' }}>
+                                        {rm.count} kişi
+                                      </span>
+                                    </div>
+                                    <div style={{ fontSize: '0.75rem', color: '#475569', marginTop: '0.18rem' }}>
+                                      Sınıf: {rm.gradesArr.length > 0 ? rm.gradesArr.map((g) => `${g}.`).join(', ') : '-'}
+                                    </div>
+                                    <div style={{ marginTop: '0.3rem', fontSize: '0.78rem', fontWeight: 700, color: hasInv ? '#166534' : '#dc2626' }}>
+                                      {hasInv
+                                        ? rm.invigilators.map((i) => `${i.invigilator_name} (${i.role_type})`).join(', ')
+                                        : 'Gözetmen atanmadı (tıkla)'}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </td>
+                      );
+                    })
+                  )}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {/* Seçili Salona Gözetmen Atama Formu */}
+          <form
+            onSubmit={handleAssignInvigilator}
+            style={{
+              display: 'flex',
+              gap: '0.6rem',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              background: '#f8fafc',
+              border: '1px solid #cbd5e1',
+              borderRadius: '10px',
+              padding: '0.85rem 1rem'
+            }}
+          >
+            <span style={{ fontWeight: 800, fontSize: '0.88rem' }}>
+              Seçili Salon:{' '}
+              {selectedSlot.roomKey
+                ? `${formatDateTr(selectedSlot.date)} · ${selectedSlot.sessionNo}. Seans · ${selectedSlot.roomKey}`
+                : 'Yukarıdan bir salon kartına tıklayın'}
+            </span>
+            <input
+              type="text"
+              placeholder="Gözetmen Adı Soyadı"
+              value={invNameInput}
+              onChange={(e) => setInvNameInput(e.target.value)}
+              disabled={!selectedSlot.roomKey}
+              required
+              style={{ ...selectStyle, minWidth: '220px' }}
+            />
+            <select value={invRoleInput} onChange={(e) => setInvRoleInput(e.target.value)} style={selectStyle}>
+              <option value="Gözetmen">Gözetmen</option>
+              <option value="Salon Başkanı">Salon Başkanı</option>
+            </select>
+            <button
+              type="submit"
+              disabled={!selectedSlot.roomKey}
+              style={{ padding: '0.45rem 1rem', borderRadius: '8px', border: 'none', background: '#16a34a', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
+            >
+              Kaydet
+            </button>
+          </form>
+
+          {/* İmza & Ücret Özeti */}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.5rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>Gözetmen İmza &amp; Ücret Özeti</h3>
+              <label style={{ fontSize: '0.85rem', fontWeight: 700 }}>
+                Seans Ücreti (TL):{' '}
+                <input type="number" value={sessionFee} onChange={(e) => setSessionFee(Number(e.target.value))} style={{ ...selectStyle, width: '100px' }} />
+              </label>
             </div>
-          ) : (
-            roomGroups.map((room, rIdx) => {
-              const isDoor = activeTab === 'door';
-              const invText =
-                room.invigilators.length > 0
-                  ? room.invigilators.map((i) => `${i.invigilator_name} (${i.role_type})`).join(' · ')
-                  : 'Atanmadı';
-
-              return (
-                <div
-                  key={room.room_key}
-                  className={`room-sheet ${pageBreakPerRoom && rIdx < roomGroups.length - 1 ? 'page-break' : ''}`}
-                  style={{
-                    background: '#ffffff',
-                    border: '2px solid #0f172a',
-                    borderRadius: '10px',
-                    padding: '1rem 1.15rem',
-                    marginBottom: '1.25rem'
-                  }}
-                >
-                  {/* Resmi Form Başlığı */}
-                  <div style={{ borderBottom: '2px solid #0f172a', paddingBottom: '0.55rem', marginBottom: '0.7rem', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '0.5rem' }}>
-                    <div>
-                      <div style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.06em', color: '#475569', textTransform: 'uppercase' }}>
-                        {isDoor ? 'Sınav Salon Kapı Listesi (TC Kimlik No Hariç)' : 'Sınıf / Salon Aday Yoklama Formu'}
-                      </div>
-                      <h3 style={{ margin: '0.15rem 0 0 0', fontSize: '1.2rem', fontWeight: 800 }}>
-                        {room.room_label.toUpperCase()} — {formatDateTr(filterDate)} · {filterSession}. Seans
-                      </h3>
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', fontSize: '0.8rem', fontWeight: 700 }}>
-                      <span style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '0.25rem 0.6rem', borderRadius: '6px' }}>
-                        Sınıf: {room.grades.length > 0 ? room.grades.map((g) => `${g}.`).join(', ') : '-'}
-                      </span>
-                      <span style={{ background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1', padding: '0.25rem 0.6rem', borderRadius: '6px' }}>
-                        Aday: {room.students.length}
-                      </span>
-                      {!isDoor && (
-                        <>
-                          <span style={{ background: '#dcfce7', color: '#166534', padding: '0.25rem 0.6rem', borderRadius: '6px' }}>
-                            Gelen: {room.presentCount}
-                          </span>
-                          <span style={{ background: '#fee2e2', color: '#991b1b', padding: '0.25rem 0.6rem', borderRadius: '6px' }}>
-                            Gelmeyen: {room.absentCount}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Alt Bilgi Bandı */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', fontSize: '0.83rem', color: '#334155', marginBottom: '0.65rem' }}>
-                    <span><strong>Saat:</strong> {room.time_range || '-'}</span>
-                    <span><strong>Gözetmen:</strong> {invText}</span>
-                    <span><strong>Sıralama:</strong> Soyad (A–Z)</span>
-                  </div>
-
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
-                    <thead>
-                      <tr style={{ background: '#f1f5f9' }}>
-                        <th style={{ border: '1px solid #0f172a', padding: '6px', width: '52px', textAlign: 'center' }}>Sıra</th>
-                        {!isDoor && (
-                          <th style={{ border: '1px solid #0f172a', padding: '6px', width: '130px' }}>TC Kimlik No</th>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.86rem' }}>
+              <thead>
+                <tr style={{ background: '#f1f5f9' }}>
+                  <th style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'left' }}>Gözetmen</th>
+                  <th style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>Toplam Seans</th>
+                  <th style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>İmza</th>
+                  <th style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'right' }}>Tahmini Tutar</th>
+                  <th style={{ border: '1px solid #cbd5e1', padding: '6px', width: '70px', textAlign: 'center' }}>Sil</th>
+                </tr>
+              </thead>
+              <tbody>
+                {payrollSummary.map((p) => {
+                  const matchingRows = invigilators.filter((i) => i.invigilator_name.trim() === p.name);
+                  return (
+                    <tr key={p.name}>
+                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', fontWeight: 700 }}>{p.name}</td>
+                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>{p.sessions}</td>
+                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>
+                        {matchingRows.map((inv) => (
+                          <button
+                            key={inv.id}
+                            type="button"
+                            onClick={() => handleToggleSign(inv)}
+                            style={{ margin: '0 2px', padding: '2px 6px', borderRadius: '5px', border: '1px solid #94a3b8', background: inv.signed_at ? '#dcfce7' : '#fff', fontSize: '0.75rem', cursor: 'pointer' }}
+                            title={`${formatDateTr(inv.session_date)} ${inv.session_no}.S ${inv.room_label}`}
+                          >
+                            {inv.signed_at ? <FaCheckCircle /> : `${inv.room_label}`}
+                          </button>
+                        ))}
+                      </td>
+                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'right', fontWeight: 700 }}>
+                        {p.totalFee.toLocaleString('tr-TR')} TL
+                      </td>
+                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>
+                        {matchingRows[0] && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteInvigilator(matchingRows[0].id)}
+                            style={{ border: 'none', background: '#fef2f2', color: '#dc2626', padding: '4px 7px', borderRadius: '5px', cursor: 'pointer' }}
+                          >
+                            <FaTrash />
+                          </button>
                         )}
-                        <th style={{ border: '1px solid #0f172a', padding: '6px', textAlign: 'left' }}>Aday Adı Soyadı</th>
-                        <th style={{ border: '1px solid #0f172a', padding: '6px', width: '80px', textAlign: 'center' }}>Sınıf</th>
-                        <th style={{ border: '1px solid #0f172a', padding: '6px', width: '85px', textAlign: 'center' }}>Sıra No</th>
-                        {!isDoor && (
-                          <th style={{ border: '1px solid #0f172a', padding: '6px', width: '120px', textAlign: 'center' }}>Yoklama</th>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {room.students.map((r, i) => (
-                        <tr key={r.id} style={{ background: i % 2 === 1 ? '#f8fafc' : '#ffffff' }}>
-                          <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', fontWeight: 700 }}>{i + 1}</td>
-                          {!isDoor && (
-                            <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', fontVariantNumeric: 'tabular-nums' }}>{r.tc_no}</td>
-                          )}
-                          <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', fontWeight: 600 }}>{r.full_name}</td>
-                          <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center' }}>{r.grade}</td>
-                          <td style={{ border: '1px solid #cbd5e1', padding: '5px 6px', textAlign: 'center', fontWeight: 700 }}>{r.seat_no}</td>
-                          {!isDoor && (
-                            <td style={{ border: '1px solid #cbd5e1', padding: '4px 6px', textAlign: 'center' }}>
-                              <select
-                                value={r.attendance_status}
-                                onChange={(e) => handleAttendanceChange(r.id, e.target.value)}
-                                style={{ padding: '2px 6px', borderRadius: '5px', border: '1px solid #94a3b8', fontSize: '0.82rem' }}
-                              >
-                                <option value="Girilmedi">Girilmedi</option>
-                                <option value="Geldi">Geldi</option>
-                                <option value="Gelmedi">Gelmedi</option>
-                              </select>
-                            </td>
-                          )}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
-                  {/* Form Altı İmza / Teslim */}
-                  <div style={{ marginTop: '0.9rem', display: 'flex', justifyContent: 'space-between', gap: '1.5rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                    <div style={{ borderTop: '1px solid #0f172a', paddingTop: '0.3rem', flex: 1, textAlign: 'center' }}>
-                      Salon Başkanı / Gözetmen İmza
-                    </div>
-                    {!isDoor && (
-                      <div style={{ borderTop: '1px solid #0f172a', paddingTop: '0.3rem', flex: 1, textAlign: 'center' }}>
-                        Optik Teslim Alan İmza
-                      </div>
-                    )}
+      {/* YAZDIRILABİLİR ALAN */}
+      <div className="cand-print-area">
+        {/* 1. SALON YOKLAMA FORMU (ÖRNEK GÖRSEL DÜZENİ) */}
+        {activeTab === 'attendance' &&
+          roomGroups.map((room, rIdx) => {
+            const invText =
+              room.invigilators.length > 0
+                ? room.invigilators.map((i) => i.invigilator_name).join(', ')
+                : '................................';
+            const titleKey = `${filterDate}__${filterSession}__${room.room_key}`;
+            const defaultTitle = `${formatDateTr(filterDate)} · ${filterSession}. SEANS - ${room.room_label.toUpperCase()} YOKLAMA LİSTESİ`;
+            const titleVal = customTitles[titleKey] ?? defaultTitle;
+
+            return (
+              <div
+                key={room.room_key}
+                className={`room-sheet ${pageBreakPerRoom && rIdx < roomGroups.length - 1 ? 'page-break' : ''}`}
+                style={{ background: '#fff', border: '1px solid #cbd5e1', padding: '0.85rem', marginBottom: '1.25rem', borderRadius: '6px' }}
+              >
+                <div style={{ border: '2px solid #000', padding: '0.5rem', textAlign: 'center', marginBottom: '0.55rem', background: '#fafafa' }}>
+                  <input
+                    type="text"
+                    value={titleVal}
+                    onChange={(e) => setCustomTitles((prev) => ({ ...prev, [titleKey]: e.target.value }))}
+                    style={{ width: '100%', border: 'none', background: 'transparent', textAlign: 'center', fontWeight: 800, fontSize: '11pt', textTransform: 'uppercase', outline: 'none' }}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'space-around', fontSize: '9pt', fontWeight: 700, borderTop: '1px solid #000', paddingTop: '0.25rem', marginTop: '0.25rem' }}>
+                    <span>TARİH: {filterDate} ({filterSession}. Seans · {room.time_range})</span>
+                    <span>{room.room_label.toUpperCase()}</span>
                   </div>
                 </div>
-              );
-            })
-          )
-        )}
 
-        {activeTab === 'invigilators' && (
-          <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1.35rem', display: 'grid', gap: '1.5rem' }}>
-            <form
-              className="no-print"
-              onSubmit={handleAddInvigilator}
-              style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', padding: '0.9rem', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px' }}
-            >
-              <select value={invRoomKey} onChange={(e) => setInvRoomKey(e.target.value)} required style={selectStyle}>
-                <option value="">Salon seçin ({formatDateTr(filterDate)} · {filterSession}. Seans)...</option>
-                {sessionRooms.map((rm) => (
-                  <option key={rm.room_key} value={rm.room_key}>{rm.room_label} ({rm.count} aday)</option>
-                ))}
-              </select>
-              <input
-                placeholder="Gözetmen Adı Soyadı"
-                value={invName}
-                onChange={(e) => setInvName(e.target.value)}
-                required
-                style={{ ...selectStyle, minWidth: '220px' }}
-              />
-              <select value={invRole} onChange={(e) => setInvRole(e.target.value)} style={selectStyle}>
-                <option value="Gözetmen">Gözetmen</option>
-                <option value="Salon Başkanı">Salon Başkanı</option>
-              </select>
-              <button
-                type="submit"
-                style={{ padding: '0.48rem 0.95rem', borderRadius: '8px', border: 'none', background: '#4f46e5', color: '#fff', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-              >
-                <FaPlus /> Ekle
-              </button>
-            </form>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9pt', fontWeight: 700, marginBottom: '0.45rem' }}>
+                  <span>GÖZETMEN ADI SOYADI: {invText}</span>
+                  <span>SALON KAPASİTESİ: {room.students.length} ADAY</span>
+                </div>
 
-            <div>
-              <h3 style={{ margin: '0 0 0.6rem 0' }}>
-                Seans / Salon Gözetmen &amp; İmza Listesi ({formatDateTr(filterDate)} — {filterSession}. Seans)
-              </h3>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
-                <thead>
-                  <tr style={{ background: '#f1f5f9' }}>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '7px', textAlign: 'left' }}>Salon</th>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '7px', textAlign: 'left' }}>Gözetmen</th>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '7px', textAlign: 'center' }}>Görev</th>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '7px', textAlign: 'center' }}>İmza</th>
-                    <th className="no-print" style={{ border: '1px solid #cbd5e1', padding: '7px', width: '70px', textAlign: 'center' }}>Sil</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {currentSlotInvigilators.map((inv) => (
-                    <tr key={inv.id}>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', fontWeight: 700 }}>{inv.room_label}</td>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '6px' }}>{inv.invigilator_name}</td>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>{inv.role_type}</td>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>
-                        <button
-                          type="button"
-                          className="no-print"
-                          onClick={() => handleToggleSign(inv)}
-                          style={{ padding: '0.25rem 0.6rem', borderRadius: '6px', border: '1px solid #94a3b8', background: inv.signed_at ? '#dcfce7' : '#fff', fontWeight: 600, cursor: 'pointer', marginRight: '0.4rem' }}
-                        >
-                          {inv.signed_at ? <><FaCheckCircle /> İmzalı</> : 'Onayla'}
-                        </button>
-                        <span>{inv.signed_at ? new Date(inv.signed_at).toLocaleTimeString('tr-TR') : '____________'}</span>
-                      </td>
-                      <td className="no-print" style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>
-                        <button type="button" onClick={() => handleDeleteInvigilator(inv.id)} style={{ border: 'none', background: '#fef2f2', color: '#dc2626', padding: '0.3rem 0.5rem', borderRadius: '6px', cursor: 'pointer' }}>
-                          <FaTrash />
-                        </button>
-                      </td>
+                {room.duplicateSeats.length > 0 && (
+                  <div className="no-print" style={{ background: '#fef2f2', color: '#991b1b', fontSize: '0.8rem', padding: '4px 8px', borderRadius: '5px', marginBottom: '0.4rem' }}>
+                    Tekrarlayan sıra no ayıklandı: {room.duplicateSeats.join(', ')}
+                  </div>
+                )}
+
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '8.8pt' }}>
+                  <thead>
+                    <tr style={{ background: '#eee' }}>
+                      <th style={{ border: '1px solid #000', padding: '5px', width: '58px', textAlign: 'center' }}>SIRA</th>
+                      <th style={{ border: '1px solid #000', padding: '5px', width: '125px', textAlign: 'center' }}>TC KİMLİK NO</th>
+                      <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'left' }}>ADAY ADI SOYADI</th>
+                      <th style={{ border: '1px solid #000', padding: '5px', width: '85px', textAlign: 'center' }}>SINIF</th>
+                      <th style={{ border: '1px solid #000', padding: '5px', width: '115px', textAlign: 'center' }}>YOKLAMA +/-</th>
                     </tr>
+                  </thead>
+                  <tbody>
+                    {room.students.map((st) => (
+                      <tr key={st.id}>
+                        <td style={{ border: '1px solid #000', padding: '4px 6px', textAlign: 'center', fontWeight: 700 }}>{st.displaySeatNo}</td>
+                        <td style={{ border: '1px solid #000', padding: '4px 6px', textAlign: 'center', fontFamily: 'monospace' }}>{st.tc_no || '-'}</td>
+                        <td style={{ border: '1px solid #000', padding: '4px 6px', fontWeight: 600 }}>{st.full_name}</td>
+                        <td style={{ border: '1px solid #000', padding: '4px 6px', textAlign: 'center' }}>{st.grade || '-'}</td>
+                        <td style={{ border: '1px solid #000', padding: '4px 6px', textAlign: 'center', color: '#334155' }}>[ &nbsp; &nbsp; &nbsp; ]</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.5rem', fontSize: '8pt', fontWeight: 700 }}>
+                  {Object.entries(room.gradeCounts).map(([gLabel, cnt]) => (
+                    <span key={gLabel} style={{ border: '1px solid #475569', padding: '2px 8px', borderRadius: '4px', background: '#f8fafc' }}>
+                      {gLabel} = {cnt}
+                    </span>
                   ))}
-                  {currentSlotInvigilators.length === 0 && (
-                    <tr>
-                      <td colSpan="5" style={{ border: '1px solid #cbd5e1', padding: '1rem', textAlign: 'center', color: '#64748b' }}>
-                        Bu seans için henüz gözetmen eklenmemiş.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                </div>
 
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.6rem' }}>
-                <h3 style={{ margin: 0 }}>Gözetmen Seans &amp; Ücret Hesabı (Tüm Seanslar)</h3>
-                <label className="no-print" style={{ fontSize: '0.86rem', fontWeight: 600 }}>
-                  Seans Başı Ücret (TL):{' '}
-                  <input type="number" value={sessionFee} onChange={(e) => setSessionFee(Number(e.target.value))} style={{ ...selectStyle, width: '105px' }} />
-                </label>
+                <div style={{ border: '1px solid #000', padding: '0.45rem 0.6rem', marginTop: '0.45rem', fontSize: '8.5pt', borderRadius: '4px', background: '#fafafa' }}>
+                  <div><strong>Sınava Katılan:</strong> ....................................................................................................</div>
+                  <div style={{ marginTop: '0.2rem' }}><strong>Sınava Katılmayan:</strong> .................................................................................................</div>
+                </div>
+
+                <div style={{ marginTop: '0.55rem', display: 'flex', justifyContent: 'flex-end' }}>
+                  <div style={{ border: '1px solid #000', padding: '0.35rem 0.7rem', textAlign: 'center', width: '175px', borderRadius: '4px' }}>
+                    <div style={{ fontSize: '8pt', fontWeight: 800 }}>GÖZETMEN İMZA</div>
+                    <div style={{ height: '18px' }} />
+                    <div style={{ fontSize: '7pt', color: '#475569' }}>Teslim Eden / Teslim Alan</div>
+                  </div>
+                </div>
               </div>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+            );
+          })}
+
+        {/* 2. KAPI LİSTESİ (TC'SİZ, SALON BAZLI) */}
+        {activeTab === 'door' &&
+          roomGroups.map((room, rIdx) => (
+            <div
+              key={room.room_key}
+              className={`room-sheet ${pageBreakPerRoom && rIdx < roomGroups.length - 1 ? 'page-break' : ''}`}
+              style={{ background: '#fff', border: '2px solid #000', padding: '0.9rem', marginBottom: '1.25rem', borderRadius: '6px' }}
+            >
+              <div style={{ borderBottom: '2px solid #000', paddingBottom: '0.4rem', marginBottom: '0.6rem', textAlign: 'center' }}>
+                <h3 style={{ margin: 0, fontSize: '11.5pt', fontWeight: 800 }}>
+                  {room.room_label.toUpperCase()} — KAPI LİSTESİ ({formatDateTr(filterDate)} · {filterSession}. Seans)
+                </h3>
+                <div style={{ fontSize: '8.5pt', fontWeight: 600 }}>Kapasite: {room.students.length} Aday · Saat: {room.time_range}</div>
+              </div>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9pt' }}>
                 <thead>
-                  <tr style={{ background: '#e2e8f0' }}>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '7px', textAlign: 'left' }}>Gözetmen</th>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '7px', textAlign: 'center' }}>Toplam Seans (Max 6)</th>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '7px', textAlign: 'center' }}>İmzalı Seans</th>
-                    <th style={{ border: '1px solid #cbd5e1', padding: '7px', textAlign: 'right' }}>Tahmini Tutar</th>
+                  <tr style={{ background: '#eee' }}>
+                    <th style={{ border: '1px solid #000', padding: '5px', width: '65px', textAlign: 'center' }}>SIRA</th>
+                    <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'left' }}>ADAY ADI SOYADI</th>
+                    <th style={{ border: '1px solid #000', padding: '5px', width: '90px', textAlign: 'center' }}>SINIF</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {payrollSummary.map((p) => (
-                    <tr key={p.name}>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', fontWeight: 600 }}>{p.name}</td>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>{p.sessions}</td>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center' }}>{p.signed}</td>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'right', fontWeight: 700 }}>{p.totalFee.toLocaleString('tr-TR')} TL</td>
+                  {room.students.map((st) => (
+                    <tr key={st.id}>
+                      <td style={{ border: '1px solid #000', padding: '4px 6px', textAlign: 'center', fontWeight: 700 }}>{st.displaySeatNo}</td>
+                      <td style={{ border: '1px solid #000', padding: '4px 6px', fontWeight: 600 }}>{st.full_name}</td>
+                      <td style={{ border: '1px solid #000', padding: '4px 6px', textAlign: 'center' }}>{st.grade || '-'}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+          ))}
+
+        {/* 3. OPTİK TOPLAMA KAĞIDI */}
+        {activeTab === 'optics' && (
+          <div style={{ background: '#fff', border: '1px solid #cbd5e1', padding: '1rem', borderRadius: '8px' }}>
+            <div style={{ border: '2px solid #000', padding: '0.55rem', textAlign: 'center', marginBottom: '0.85rem', background: '#fafafa' }}>
+              <h3 style={{ margin: 0, fontSize: '11.5pt', fontWeight: 800 }}>OPTİK TOPLAMA VE YOKLAMA KAĞIDI</h3>
+              <div style={{ fontSize: '8.8pt', fontWeight: 700 }}>TARİH: {formatDateTr(filterDate)}</div>
+            </div>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '8.5pt' }}>
+              <thead>
+                <tr style={{ background: '#e5e7eb' }}>
+                  <th style={{ border: '1px solid #000', padding: '5px', width: '48px', textAlign: 'center' }}>Sıra</th>
+                  <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>Seans</th>
+                  <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>Sınıf</th>
+                  <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>Salon</th>
+                  <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'left' }}>Gözetmen</th>
+                  <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>Mevcut</th>
+                  <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>Gelen</th>
+                  <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>Gelm.</th>
+                  <th style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>Optik</th>
+                </tr>
+              </thead>
+              <tbody>
+                {SESSIONS.flatMap((s) => getRoomsForSlot(filterDate, s)).map((rm, idx) => (
+                  <tr key={`${rm.session_no}-${rm.room_key}`}>
+                    <td style={{ border: '1px solid #000', padding: '5px', textAlign: 'center', fontWeight: 700 }}>{idx + 1}</td>
+                    <td style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>{rm.session_no}. Seans</td>
+                    <td style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>{rm.gradesArr.join(', ') || '-'}</td>
+                    <td style={{ border: '1px solid #000', padding: '5px', textAlign: 'center', fontWeight: 700 }}>{rm.room_label}</td>
+                    <td style={{ border: '1px solid #000', padding: '5px' }}>{rm.invigilators.map((i) => i.invigilator_name).join(', ') || '-'}</td>
+                    <td style={{ border: '1px solid #000', padding: '5px', textAlign: 'center', fontWeight: 700 }}>{rm.count}</td>
+                    <td style={{ border: '1px solid #000', padding: '5px' }} />
+                    <td style={{ border: '1px solid #000', padding: '5px' }} />
+                    <td style={{ border: '1px solid #000', padding: '5px', textAlign: 'center' }}>[ &nbsp; ]</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>
