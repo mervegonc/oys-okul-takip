@@ -25,6 +25,7 @@ const Navbar = ({ userEmail }) => {
     { path: '/candidates', label: 'Adaylar', module: 'candidates' },
     { path: '/optics-collection', label: 'Optik Toplama', module: 'exam' },
     { path: '/yds', label: 'YDS', module: 'exam' },
+    { path: '/candidate-exam-manager', label: 'Aday Sınavı', module: 'exam' },
   ];
 
   const visibleMenu = menuItems.filter(item =>
