@@ -10,7 +10,8 @@ import {
   FaUpload,
   FaTable,
   FaTrash,
-  FaCheckCircle
+  FaCheckCircle,
+  FaLayerGroup
 } from 'react-icons/fa';
 
 const DATES = [
@@ -56,6 +57,8 @@ const formatDateTr = (isoDate) => {
   return `${d}.${m}.${y}`;
 };
 
+const slotKeyOf = (date, sessionNo, roomKey) => `${date}__${Number(sessionNo)}__${roomKey}`;
+
 const CandidateExamManager = () => {
   // 'attendance' | 'door' | 'invigilators' | 'optics' | 'upload'
   const [activeTab, setActiveTab] = useState('invigilators');
@@ -63,6 +66,7 @@ const CandidateExamManager = () => {
   const [invigilators, setInvigilators] = useState([]);
   const [sessionFee, setSessionFee] = useState(500);
   const [loading, setLoading] = useState(false);
+  const [savingBulk, setSavingBulk] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [pageBreakPerRoom, setPageBreakPerRoom] = useState(true);
 
@@ -71,12 +75,11 @@ const CandidateExamManager = () => {
   const [filterGrade, setFilterGrade] = useState('ALL');
   const [filterRoom, setFilterRoom] = useState('ALL');
 
-  // Gözetmen matrisi seçili hücre
-  const [selectedSlot, setSelectedSlot] = useState({
-    date: '2027-01-09',
-    sessionNo: 1,
-    roomKey: ''
-  });
+  // Gözetmen matrisi: çoklu seçim (toplu atama için)
+  const [selectedSlotKeys, setSelectedSlotKeys] = useState([]);
+  const [bulkDateScope, setBulkDateScope] = useState('2027-01-09'); // '2027-01-09' | '2027-01-10' | 'BOTH'
+  const [bulkSessions, setBulkSessions] = useState([1, 2, 3]);
+  const [bulkGrade, setBulkGrade] = useState('ALL');
   const [invNameInput, setInvNameInput] = useState('');
   const [invRoleInput, setInvRoleInput] = useState('Gözetmen');
 
@@ -185,7 +188,7 @@ const CandidateExamManager = () => {
   const slotRoomsMap = useMemo(() => {
     const map = new Map();
     records.forEach((r) => {
-      const key = `${r.session_date}__${r.session_no}__${r.room_key}`;
+      const key = slotKeyOf(r.session_date, r.session_no, r.room_key);
       if (!map.has(key)) {
         map.set(key, {
           session_date: r.session_date,
@@ -204,7 +207,13 @@ const CandidateExamManager = () => {
     return map;
   }, [records]);
 
-  // Tüm gün/seanslarda ortak salon satır listesi (1. salon her satırda aynı hizada)
+  const allGrades = useMemo(() => {
+    const set = new Set();
+    slotRoomsMap.forEach((val) => val.grades.forEach((g) => set.add(g)));
+    return Array.from(set).sort(trSort);
+  }, [slotRoomsMap]);
+
+  // Tüm gün/seanslarda ortak salon satır listesi
   const masterRooms = useMemo(() => {
     const map = new Map();
     slotRoomsMap.forEach((val) => {
@@ -221,7 +230,7 @@ const CandidateExamManager = () => {
   }, [slotRoomsMap, invigilators]);
 
   const getRoomSlotInfo = (isoDate, sessionNo, roomKey) => {
-    const base = slotRoomsMap.get(`${isoDate}__${sessionNo}__${roomKey}`);
+    const base = slotRoomsMap.get(slotKeyOf(isoDate, sessionNo, roomKey));
     const slotInv = invigilators.filter(
       (inv) =>
         inv.session_date === isoDate &&
@@ -340,34 +349,90 @@ const CandidateExamManager = () => {
       });
   }, [records, filterDate, filterSession, filterGrade, filterRoom, invigilators]);
 
-  const handleSelectSlot = (isoDate, sessionNo, roomKey) => {
-    setSelectedSlot({ date: isoDate, sessionNo, roomKey });
-    setInvNameInput('');
+  // Matriste hücre seç/kaldır (Shift/Ctrl gerekmeden doğrudan toggle)
+  const handleToggleSlotSelection = (key) => {
+    setSelectedSlotKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
   };
 
-  const handleAssignInvigilator = async (e) => {
-    e.preventDefault();
-    if (!selectedSlot.roomKey || !invNameInput.trim()) return;
-    const roomObj = slotRoomsMap.get(
-      `${selectedSlot.date}__${selectedSlot.sessionNo}__${selectedSlot.roomKey}`
+  const toggleBulkSession = (sNo) => {
+    setBulkSessions((prev) =>
+      prev.includes(sNo) ? prev.filter((x) => x !== sNo) : [...prev, sNo]
     );
-    const { error } = await supabase.from('candidate_room_invigilators').insert([
-      {
-        session_date: selectedSlot.date,
-        session_no: Number(selectedSlot.sessionNo),
-        room_key: selectedSlot.roomKey,
-        room_label: roomObj?.room_label || selectedSlot.roomKey,
-        invigilator_name: invNameInput.trim(),
-        role_type: invRoleInput
-      }
-    ]);
-    if (error) {
-      setStatusMsg(`Gözetmen eklenemedi: ${error.message}`);
-      return;
+  };
+
+  // Seçili gün + seans + sınıfa uyan tüm salonları toplu seç
+  const handleSelectMatchingSlots = () => {
+    const targetDates =
+      bulkDateScope === 'BOTH' ? DATES.map((d) => d.iso) : [bulkDateScope];
+    const matched = [];
+    slotRoomsMap.forEach((info, key) => {
+      if (!targetDates.includes(info.session_date)) return;
+      if (!bulkSessions.includes(Number(info.session_no))) return;
+      if (bulkGrade !== 'ALL' && !info.grades.has(String(bulkGrade))) return;
+      matched.push(key);
+    });
+    setSelectedSlotKeys(matched);
+    setStatusMsg(`${matched.length} salon/seans seçildi.`);
+  };
+
+  // Tek seferde seçili tüm salonlara gözetmen ata
+  const handleBulkAssignInvigilator = async (e) => {
+    e.preventDefault();
+    const cleanName = invNameInput.trim();
+    if (!cleanName || selectedSlotKeys.length === 0) return;
+
+    setSavingBulk(true);
+    try {
+      const payload = selectedSlotKeys.map((key) => {
+        const info = slotRoomsMap.get(key);
+        const [session_date, session_no_str, ...roomParts] = key.split('__');
+        const room_key = roomParts.join('__');
+        return {
+          session_date,
+          session_no: Number(session_no_str),
+          room_key,
+          room_label: info?.room_label || room_key,
+          invigilator_name: cleanName,
+          role_type: invRoleInput
+        };
+      });
+
+      const { error } = await supabase.from('candidate_room_invigilators').insert(payload);
+      if (error) throw error;
+
+      setInvNameInput('');
+      setSelectedSlotKeys([]);
+      setStatusMsg(`${payload.length} salona "${cleanName}" atandı.`);
+      await loadAll();
+    } catch (err) {
+      setStatusMsg(`Toplu atama hatası: ${err.message}`);
+    } finally {
+      setSavingBulk(false);
     }
-    setInvNameInput('');
-    setStatusMsg('Gözetmen atandı.');
-    await loadAll();
+  };
+
+  const handleClearSelectedSlots = async () => {
+    if (selectedSlotKeys.length === 0) return;
+    setSavingBulk(true);
+    try {
+      for (const key of selectedSlotKeys) {
+        const [session_date, session_no_str, ...roomParts] = key.split('__');
+        const room_key = roomParts.join('__');
+        await supabase
+          .from('candidate_room_invigilators')
+          .delete()
+          .eq('session_date', session_date)
+          .eq('session_no', Number(session_no_str))
+          .eq('room_key', room_key);
+      }
+      setSelectedSlotKeys([]);
+      setStatusMsg('Seçili salonların gözetmen atamaları temizlendi.');
+      await loadAll();
+    } finally {
+      setSavingBulk(false);
+    }
   };
 
   const handleDeleteInvigilator = async (id) => {
@@ -562,9 +627,129 @@ const CandidateExamManager = () => {
 
       {/* YAZDIRILABİLİR ALAN */}
       <div className="cand-print-area">
-        {/* GÖZETMEN MATRİSİ: Satır = Salon (hizalı), Sütun = 9 Ocak (1-2-3) & 10 Ocak (1-2-3) */}
+        {/* GÖZETMEN MATRİSİ */}
         {activeTab === 'invigilators' && (
           <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.15rem', display: 'grid', gap: '1.15rem' }}>
+            {/* Toplu Sınıf / Seans Seçim ve Atama Paneli */}
+            <div
+              className="no-print"
+              style={{
+                background: '#f8fafc',
+                border: '1px solid #cbd5e1',
+                borderRadius: '10px',
+                padding: '0.9rem 1rem',
+                display: 'grid',
+                gap: '0.7rem'
+              }}
+            >
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontWeight: 800, fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <FaLayerGroup /> Toplu Seçim:
+                </span>
+
+                <select value={bulkDateScope} onChange={(e) => setBulkDateScope(e.target.value)} style={selectStyle}>
+                  <option value="2027-01-09">9 Ocak 2027</option>
+                  <option value="2027-01-10">10 Ocak 2027</option>
+                  <option value="BOTH">İki Gün (9–10 Ocak)</option>
+                </select>
+
+                <div style={{ display: 'flex', gap: '0.3rem' }}>
+                  {SESSIONS.map((s) => {
+                    const active = bulkSessions.includes(s);
+                    return (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => toggleBulkSession(s)}
+                        style={{
+                          padding: '0.38rem 0.65rem',
+                          borderRadius: '7px',
+                          border: active ? '1px solid #1d4ed8' : '1px solid #cbd5e1',
+                          background: active ? '#dbeafe' : '#fff',
+                          color: active ? '#1e3a8a' : '#475569',
+                          fontWeight: 700,
+                          fontSize: '0.8rem',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {s}. Seans
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <select value={bulkGrade} onChange={(e) => setBulkGrade(e.target.value)} style={selectStyle}>
+                  <option value="ALL">Tüm Sınıflar</option>
+                  {allGrades.map((g) => (
+                    <option key={g} value={g}>{g}. Sınıf</option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={handleSelectMatchingSlots}
+                  style={{ padding: '0.42rem 0.85rem', borderRadius: '8px', border: '1px solid #2563eb', background: '#eff6ff', color: '#1d4ed8', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
+                >
+                  Uyan Salonları Seç
+                </button>
+
+                {selectedSlotKeys.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSlotKeys([])}
+                    style={{ padding: '0.42rem 0.7rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', color: '#475569', fontWeight: 600, fontSize: '0.8rem', cursor: 'pointer' }}
+                  >
+                    Seçimi Temizle ({selectedSlotKeys.length})
+                  </button>
+                )}
+              </div>
+
+              <form onSubmit={handleBulkAssignInvigilator} style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontWeight: 800, fontSize: '0.86rem', color: '#1e293b' }}>
+                  Seçili Salon: <strong>{selectedSlotKeys.length}</strong>
+                </span>
+                <input
+                  type="text"
+                  placeholder="Tek seferde yazılacak Gözetmen Adı Soyadı"
+                  value={invNameInput}
+                  onChange={(e) => setInvNameInput(e.target.value)}
+                  disabled={selectedSlotKeys.length === 0 || savingBulk}
+                  required
+                  style={{ ...selectStyle, minWidth: '250px' }}
+                />
+                <select value={invRoleInput} onChange={(e) => setInvRoleInput(e.target.value)} style={selectStyle}>
+                  <option value="Gözetmen">Gözetmen</option>
+                  <option value="Salon Başkanı">Salon Başkanı</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={selectedSlotKeys.length === 0 || savingBulk}
+                  style={{
+                    padding: '0.45rem 1rem',
+                    borderRadius: '8px',
+                    border: 'none',
+                    background: selectedSlotKeys.length === 0 ? '#94a3b8' : '#16a34a',
+                    color: '#fff',
+                    fontWeight: 700,
+                    cursor: selectedSlotKeys.length === 0 ? 'not-allowed' : 'pointer'
+                  }}
+                >
+                  {savingBulk ? 'Kaydediliyor...' : `${selectedSlotKeys.length || ''} Salona Ata`}
+                </button>
+                {selectedSlotKeys.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={savingBulk}
+                    onClick={handleClearSelectedSlots}
+                    style={{ padding: '0.45rem 0.8rem', borderRadius: '8px', border: '1px solid #fca5a5', background: '#fef2f2', color: '#dc2626', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
+                  >
+                    Seçililerin Atamasını Sil
+                  </button>
+                )}
+              </form>
+            </div>
+
+            {/* Hizalı Salon Matrisi */}
             <div className="matrix-scroll" style={{ overflowX: 'auto' }}>
               <table className="matrix-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
                 <thead>
@@ -609,26 +794,24 @@ const CandidateExamManager = () => {
                       </td>
                       {DATES.flatMap((d) =>
                         SESSIONS.map((s) => {
+                          const key = slotKeyOf(d.iso, s, room.room_key);
                           const info = getRoomSlotInfo(d.iso, s, room.room_key);
                           if (!info) {
                             return (
                               <td
-                                key={`${room.room_key}-${d.iso}-${s}`}
+                                key={key}
                                 style={{ border: '1px solid #cbd5e1', padding: '6px', textAlign: 'center', color: '#94a3b8', background: '#fafafa' }}
                               >
                                 —
                               </td>
                             );
                           }
-                          const isSelected =
-                            selectedSlot.date === d.iso &&
-                            Number(selectedSlot.sessionNo) === s &&
-                            selectedSlot.roomKey === room.room_key;
+                          const isSelected = selectedSlotKeys.includes(key);
                           const hasInv = info.invigilators.length > 0;
                           return (
                             <td
-                              key={`${room.room_key}-${d.iso}-${s}`}
-                              onClick={() => handleSelectSlot(d.iso, s, room.room_key)}
+                              key={key}
+                              onClick={() => handleToggleSlotSelection(key)}
                               style={{
                                 border: isSelected ? '2px solid #2563eb' : '1px solid #cbd5e1',
                                 padding: '5px 6px',
@@ -644,7 +827,7 @@ const CandidateExamManager = () => {
                               <div style={{ marginTop: '2px', fontSize: '0.76rem', fontWeight: 700, color: hasInv ? '#166534' : '#dc2626' }}>
                                 {hasInv
                                   ? info.invigilators.map((i) => `${i.invigilator_name} (${i.role_type})`).join(', ')
-                                  : 'Atanmadı'}
+                                  : isSelected ? 'Seçildi' : 'Atanmadı'}
                               </div>
                             </td>
                           );
@@ -655,49 +838,6 @@ const CandidateExamManager = () => {
                 </tbody>
               </table>
             </div>
-
-            {/* Seçili Salona Gözetmen Atama Formu */}
-            <form
-              className="no-print"
-              onSubmit={handleAssignInvigilator}
-              style={{
-                display: 'flex',
-                gap: '0.6rem',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                background: '#f8fafc',
-                border: '1px solid #cbd5e1',
-                borderRadius: '10px',
-                padding: '0.85rem 1rem'
-              }}
-            >
-              <span style={{ fontWeight: 800, fontSize: '0.88rem' }}>
-                Seçili Salon:{' '}
-                {selectedSlot.roomKey
-                  ? `${formatDateTr(selectedSlot.date)} · ${selectedSlot.sessionNo}. Seans · ${selectedSlot.roomKey}`
-                  : 'Yukarıdaki matristen bir salon hücresine tıklayın'}
-              </span>
-              <input
-                type="text"
-                placeholder="Gözetmen Adı Soyadı"
-                value={invNameInput}
-                onChange={(e) => setInvNameInput(e.target.value)}
-                disabled={!selectedSlot.roomKey}
-                required
-                style={{ ...selectStyle, minWidth: '220px' }}
-              />
-              <select value={invRoleInput} onChange={(e) => setInvRoleInput(e.target.value)} style={selectStyle}>
-                <option value="Gözetmen">Gözetmen</option>
-                <option value="Salon Başkanı">Salon Başkanı</option>
-              </select>
-              <button
-                type="submit"
-                disabled={!selectedSlot.roomKey}
-                style={{ padding: '0.45rem 1rem', borderRadius: '8px', border: 'none', background: '#16a34a', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
-              >
-                Kaydet
-              </button>
-            </form>
 
             {/* İmza & Ücret Özeti */}
             <div>
