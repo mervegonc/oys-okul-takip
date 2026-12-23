@@ -518,7 +518,7 @@ const ExamAttendanceLists = () => {
     const sortedGrades = Array.from(grades).sort((a, b) => a - b);
     if (sortedGrades.length === 0) return 'Tüm Sınıflar';
     if (sortedGrades.length === 1) return `${sortedGrades[0]}. Sınıf`;
-    return `${sortedGrades.join(' ve ')}. Sınıf`;
+    return `${sortedGrades.join(' , ')}. Sınıf`;
   };
 
   const getDefaultHeaderTitle = (roomDisplayStr, gradeSummary) => {
