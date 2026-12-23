@@ -20,6 +20,7 @@ import DailyAttendanceList from './pages/DailyAttendanceList';
 import Calendar from './pages/Calendar'; // Veya dosya yolun neresiyse (örn: './components/Calendar')
 import Candidates from './pages/Candidates'; // dosya yolunuza göre ayarlayınız
 import OpticsCollection from './pages/OpticsCollection';
+import OpticsCollection from './pages/CandidateExamManager';
 
 function App() {
   const [user, setUser] = useState(null);
@@ -103,6 +104,7 @@ function App() {
 
                   <Route path="/candidates" element={<Candidates />} />
                   <Route path="/optics-collection" element={<OpticsCollection />} />
+                  <Route path="/candidate-exam-manager" element={<CandidateExamManager />} />
                 </Routes>
               </>
             ) : (
