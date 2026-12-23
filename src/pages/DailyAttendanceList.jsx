@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabase';
-import { FaCalendarPlus, FaEye, FaEyeSlash, FaSave, FaTrash, FaFileExcel, FaFilePdf } from 'react-icons/fa';
+import { FaCalendarPlus, FaEye, FaEyeSlash, FaSave, FaTrash, FaFileExcel, FaFilePdf, FaEdit, FaTimes } from 'react-icons/fa';
 import { format, parseISO, isWithinInterval, startOfDay, endOfDay } from 'date-fns';
 import { tr } from 'date-fns/locale';
 import * as XLSX from 'xlsx';
@@ -17,6 +17,17 @@ const DailyAttendanceList = () => {
   const [absent10, setAbsent10] = useState('');
   const [absent11, setAbsent11] = useState('');
   const [absent12, setAbsent12] = useState('');
+
+  // Düzenleme state'leri
+  const [editingId, setEditingId] = useState(null);
+  const [editValues, setEditValues] = useState({
+    date: '',
+    grade_9_absent: '',
+    grade_10_absent: '',
+    grade_11_absent: '',
+    grade_12_absent: ''
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const [showOnlyActive, setShowOnlyActive] = useState(false);
 
@@ -102,6 +113,75 @@ const DailyAttendanceList = () => {
     }
   };
 
+  const startEditing = (item) => {
+    setEditingId(item.id);
+    setEditValues({
+      date: item.date ? item.date.slice(0, 10) : '',
+      grade_9_absent: item.grade_9_absent ?? 0,
+      grade_10_absent: item.grade_10_absent ?? 0,
+      grade_11_absent: item.grade_11_absent ?? 0,
+      grade_12_absent: item.grade_12_absent ?? 0
+    });
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setEditValues({
+      date: '',
+      grade_9_absent: '',
+      grade_10_absent: '',
+      grade_11_absent: '',
+      grade_12_absent: ''
+    });
+  };
+
+  const handleUpdateDay = async (id) => {
+    const a9 = Math.max(0, parseInt(editValues.grade_9_absent) || 0);
+    const a10 = Math.max(0, parseInt(editValues.grade_10_absent) || 0);
+    const a11 = Math.max(0, parseInt(editValues.grade_11_absent) || 0);
+    const a12 = Math.max(0, parseInt(editValues.grade_12_absent) || 0);
+
+    if (!editValues.date) {
+      alert('Lütfen geçerli bir tarih seçiniz.');
+      return;
+    }
+
+    if (a9 > totals[9] || a10 > totals[10] || a11 > totals[11] || a12 > totals[12]) {
+      alert('Hata: Girilen gelmeyen öğrenci sayısı o sınıfın toplam mevcut sayısından büyük olamaz!');
+      return;
+    }
+
+    try {
+      setSavingEdit(true);
+      const payload = {
+        date: editValues.date,
+        grade_9_absent: a9,
+        grade_10_absent: a10,
+        grade_11_absent: a11,
+        grade_12_absent: a12
+      };
+
+      const { error } = await supabase
+        .from('daily_attendance')
+        .update(payload)
+        .eq('id', id);
+
+      if (error) throw error;
+
+      setAttendanceRecords(prev =>
+        prev
+          .map(r => (r.id === id ? { ...r, ...payload } : r))
+          .sort((a, b) => new Date(b.date) - new Date(a.date))
+      );
+      setEditingId(null);
+    } catch (err) {
+      console.error('Kayıt güncellenemedi:', err);
+      alert('Kayıt güncellenirken hata oluştu (aynı tarihte başka bir kayıt olabilir).');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const toggleActiveStatus = async (id, currentStatus) => {
     try {
       const { error } = await supabase
@@ -121,6 +201,7 @@ const DailyAttendanceList = () => {
     try {
       const { error } = await supabase.from('daily_attendance').delete().eq('id', id);
       if (error) throw error;
+      if (editingId === id) cancelEditing();
       setAttendanceRecords(attendanceRecords.filter(r => r.id !== id));
     } catch (err) {
       console.error('Silme hatası:', err);
@@ -138,10 +219,9 @@ const DailyAttendanceList = () => {
         const rDate = parseISO(r.date);
         return isWithinInterval(rDate, { start, end }) && r.is_active !== false;
       })
-      .sort((a, b) => new Date(a.date) - new Date(b.date)); // Pazartesi'den Cuma'ya sırala
+      .sort((a, b) => new Date(a.date) - new Date(b.date));
   };
 
-  // DÜZELTİLMİŞ TEMİZ EXCEL ÇIKTISI (aoa_to_sheet ile kaymasız)
   const exportToExcel = () => {
     if (!startDate || !endDate) {
       alert('Lütfen başlangıç ve bitiş tarihlerini seçiniz.');
@@ -184,20 +264,16 @@ const DailyAttendanceList = () => {
     });
 
     const worksheet = XLSX.utils.aoa_to_sheet(aoa);
-
-    // Sütun genişliklerini düzenli ayarla (kayma ve kesilmeyi önler)
     worksheet['!cols'] = [
-      { wch: 28 }, // TARİH
-      { wch: 16 }, // DURUM
-      { wch: 11 }, // 9. Sınıf
-      { wch: 11 }, // 10. Sınıf
-      { wch: 11 }, // 11. Sınıf
-      { wch: 11 }, // 12. Sınıf
-      { wch: 12 }, // TOPLAM
-      { wch: 15 }  // KATILIM ORANI
+      { wch: 28 },
+      { wch: 16 },
+      { wch: 11 },
+      { wch: 11 },
+      { wch: 11 },
+      { wch: 11 },
+      { wch: 12 },
+      { wch: 15 }
     ];
-
-    // Başlık hücrelerini birleştir (A1:H1 ve A2:H2)
     worksheet['!merges'] = [
       { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
       { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } }
@@ -208,7 +284,6 @@ const DailyAttendanceList = () => {
     XLSX.writeFile(workbook, `Yoklama_Raporu_${startDate}_${endDate}.xlsx`);
   };
 
-  // GRAFİKLİ PDF YAZDIRMA FONKSİYONU
   const handlePrintChartPDF = () => {
     const rangeData = getRangeRecords();
     if (rangeData.length === 0) {
@@ -228,7 +303,6 @@ const DailyAttendanceList = () => {
 
   const rangeRecords = getRangeRecords();
 
-  // Sınıf bazlı ortalama devamsızlık hesaplama (Grafik özeti için)
   const gradeSummary = [9, 10, 11, 12].map(grade => {
     const key = `grade_${grade}_absent`;
     const totalAbsentSum = rangeRecords.reduce((acc, r) => acc + (r[key] || 0), 0);
@@ -237,6 +311,18 @@ const DailyAttendanceList = () => {
     const presentPct = totals[grade] > 0 ? ((avgPresent / totals[grade]) * 100).toFixed(1) : 0;
     return { grade, total: totals[grade], avgAbsent: avgAbsent.toFixed(1), avgPresent: avgPresent.toFixed(1), presentPct };
   });
+
+  const editInputStyle = {
+    width: '72px',
+    padding: '0.35rem 0.45rem',
+    borderRadius: '6px',
+    border: '1px solid #6366f1',
+    background: '#ffffff',
+    textAlign: 'center',
+    fontWeight: '700',
+    fontSize: '0.9rem',
+    color: '#0f172a'
+  };
 
   return (
     <div style={{ padding: '2rem', maxWidth: '1400px', margin: '0 auto', fontFamily: 'Inter, system-ui, sans-serif', color: '#1e293b', background: '#f8fafc', minHeight: '100vh' }}>
@@ -379,7 +465,6 @@ const DailyAttendanceList = () => {
           </p>
         </div>
 
-        {/* 1. BÖLÜM: GÜNLÜK KATILIM & DEVAMSIZLIK YATAY ÇUBUK GRAFİĞİ */}
         <div style={{ marginBottom: '1.5rem', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '1rem' }}>
           <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '11pt', color: '#1e293b', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.4rem' }}>
             1. Günlük Katılım (Gelen) ve Devamsızlık (Gelmeyen) Dağılım Grafiği
@@ -423,7 +508,6 @@ const DailyAttendanceList = () => {
           </div>
         </div>
 
-        {/* 2. BÖLÜM: SINIF DÜZEYİNE GÖRE ORTALAMA KATILIM GRAFİĞİ */}
         <div style={{ marginBottom: '1.5rem', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '1rem' }}>
           <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '11pt', color: '#1e293b', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.4rem' }}>
             2. Sınıf Seviyelerine Göre Dönemlik Katılım Ortalaması
@@ -445,7 +529,6 @@ const DailyAttendanceList = () => {
           </div>
         </div>
 
-        {/* 3. BÖLÜM: ÖZET SAYISAL TABLO */}
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '8pt', textAlign: 'center' }}>
           <thead>
             <tr style={{ background: '#e2e8f0' }}>
@@ -565,7 +648,7 @@ const DailyAttendanceList = () => {
               <th style={{ borderBottom: '2px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '1rem', background: '#eff6ff', color: '#1e40af' }}>11.Sınıf</th>
               <th style={{ borderBottom: '2px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '1rem', background: '#eff6ff', color: '#1e40af' }}>12.Sınıf</th>
               <th style={{ borderBottom: '2px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '1rem', background: '#e0e7ff', color: '#3730a3' }}>TOPLAM</th>
-              <th className="no-print" style={{ borderBottom: '2px solid #e2e8f0', padding: '1rem', width: '90px' }}>İŞLEM</th>
+              <th className="no-print" style={{ borderBottom: '2px solid #e2e8f0', padding: '1rem', width: '125px' }}>İŞLEM</th>
             </tr>
             {/* MEVCUT SATIRI */}
             <tr style={{ background: '#f1f5f9', textAlign: 'center', fontWeight: '700', color: '#0f172a' }}>
@@ -581,12 +664,13 @@ const DailyAttendanceList = () => {
           </thead>
           <tbody>
             {filteredRecords.map((item, idx) => {
+              const isEditing = editingId === item.id;
               const dateFormatted = format(parseISO(item.date), 'd MMMM yyyy EEEE', { locale: tr });
               
-              const a9 = item.grade_9_absent || 0;
-              const a10 = item.grade_10_absent || 0;
-              const a11 = item.grade_11_absent || 0;
-              const a12 = item.grade_12_absent || 0;
+              const a9 = isEditing ? (Math.max(0, parseInt(editValues.grade_9_absent) || 0)) : (item.grade_9_absent || 0);
+              const a10 = isEditing ? (Math.max(0, parseInt(editValues.grade_10_absent) || 0)) : (item.grade_10_absent || 0);
+              const a11 = isEditing ? (Math.max(0, parseInt(editValues.grade_11_absent) || 0)) : (item.grade_11_absent || 0);
+              const a12 = isEditing ? (Math.max(0, parseInt(editValues.grade_12_absent) || 0)) : (item.grade_12_absent || 0);
               const totalAbsent = a9 + a10 + a11 + a12;
 
               const p9 = totals[9] - a9;
@@ -597,41 +681,131 @@ const DailyAttendanceList = () => {
 
               const isActive = item.is_active !== false;
               const isEven = idx % 2 === 0;
-              const rowBg = isEven ? '#ffffff' : '#fafafa';
+              const rowBg = isEditing ? '#eef2ff' : (isEven ? '#ffffff' : '#fafafa');
 
               return (
                 <React.Fragment key={item.id}>
                   {/* GELMEYEN SATIRI */}
                   <tr className={!isActive ? 'inactive-row' : ''} style={{ opacity: isActive ? 1 : 0.35, background: rowBg }}>
-                    <td rowSpan="2" style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.85rem', fontWeight: '600', textAlign: 'center', verticalAlign: 'middle', background: '#f8fafc' }}>
-                      {dateFormatted}
-                      {!isActive && <div style={{ fontSize: '0.7rem', color: '#ef4444', fontWeight: 'bold', marginTop: '2px' }}>(Gizlendi)</div>}
+                    <td rowSpan="2" style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.85rem', fontWeight: '600', textAlign: 'center', verticalAlign: 'middle', background: isEditing ? '#e0e7ff' : '#f8fafc' }}>
+                      {isEditing ? (
+                        <input
+                          type="date"
+                          value={editValues.date}
+                          onChange={(e) => setEditValues(prev => ({ ...prev, date: e.target.value }))}
+                          style={{ padding: '0.4rem 0.5rem', borderRadius: '6px', border: '1px solid #6366f1', background: '#fff', fontWeight: '600', fontSize: '0.85rem' }}
+                        />
+                      ) : (
+                        <>
+                          {dateFormatted}
+                          {!isActive && <div style={{ fontSize: '0.7rem', color: '#ef4444', fontWeight: 'bold', marginTop: '2px' }}>(Gizlendi)</div>}
+                        </>
+                      )}
                     </td>
                     <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', background: '#fee2e2', color: '#991b1b', fontWeight: '700', textAlign: 'center', fontSize: '0.85rem' }}>
                       GELMEYEN
                     </td>
-                    <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', color: '#991b1b', fontWeight: '600' }}>{a9}</td>
-                    <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', color: '#991b1b', fontWeight: '600' }}>{a10}</td>
-                    <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', color: '#991b1b', fontWeight: '600' }}>{a11}</td>
-                    <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', color: '#991b1b', fontWeight: '600' }}>{a12}</td>
+                    <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', color: '#991b1b', fontWeight: '600' }}>
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min="0"
+                          max={totals[9]}
+                          value={editValues.grade_9_absent}
+                          onChange={(e) => setEditValues(prev => ({ ...prev, grade_9_absent: e.target.value }))}
+                          style={editInputStyle}
+                        />
+                      ) : a9}
+                    </td>
+                    <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', color: '#991b1b', fontWeight: '600' }}>
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min="0"
+                          max={totals[10]}
+                          value={editValues.grade_10_absent}
+                          onChange={(e) => setEditValues(prev => ({ ...prev, grade_10_absent: e.target.value }))}
+                          style={editInputStyle}
+                        />
+                      ) : a10}
+                    </td>
+                    <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', color: '#991b1b', fontWeight: '600' }}>
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min="0"
+                          max={totals[11]}
+                          value={editValues.grade_11_absent}
+                          onChange={(e) => setEditValues(prev => ({ ...prev, grade_11_absent: e.target.value }))}
+                          style={editInputStyle}
+                        />
+                      ) : a11}
+                    </td>
+                    <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', color: '#991b1b', fontWeight: '600' }}>
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min="0"
+                          max={totals[12]}
+                          value={editValues.grade_12_absent}
+                          onChange={(e) => setEditValues(prev => ({ ...prev, grade_12_absent: e.target.value }))}
+                          style={editInputStyle}
+                        />
+                      ) : a12}
+                    </td>
                     <td style={{ borderBottom: '1px solid #e2e8f0', borderRight: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', background: '#fecaca', color: '#7f1d1d', fontWeight: '800' }}>{totalAbsent}</td>
                     
                     <td rowSpan="2" className="no-print" style={{ borderBottom: '1px solid #e2e8f0', padding: '0.6rem', textAlign: 'center', verticalAlign: 'middle' }}>
-                      <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
-                        <button 
-                          onClick={() => toggleActiveStatus(item.id, isActive)} 
-                          title={isActive ? "Gizle" : "Aktif Et"}
-                          style={{ background: '#f1f5f9', border: 'none', borderRadius: '6px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: isActive ? '#d97706' : '#10b981' }}
-                        >
-                          {isActive ? <FaEyeSlash /> : <FaEye />}
-                        </button>
-                        <button 
-                          onClick={() => handleDelete(item.id)} 
-                          title="Sil"
-                          style={{ background: '#fef2f2', border: 'none', borderRadius: '6px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#ef4444' }}
-                        >
-                          <FaTrash />
-                        </button>
+                      <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                        {isEditing ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={savingEdit}
+                              onClick={() => handleUpdateDay(item.id)}
+                              title="Değişiklikleri Kaydet"
+                              style={{ background: '#16a34a', border: 'none', borderRadius: '6px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#fff' }}
+                            >
+                              <FaSave />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingEdit}
+                              onClick={cancelEditing}
+                              title="İptal"
+                              style={{ background: '#e2e8f0', border: 'none', borderRadius: '6px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#334155' }}
+                            >
+                              <FaTimes />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEditing(item)}
+                              title="Düzenle"
+                              style={{ background: '#eef2ff', border: 'none', borderRadius: '6px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#4f46e5' }}
+                            >
+                              <FaEdit />
+                            </button>
+                            <button 
+                              type="button"
+                              onClick={() => toggleActiveStatus(item.id, isActive)} 
+                              title={isActive ? "Gizle" : "Aktif Et"}
+                              style={{ background: '#f1f5f9', border: 'none', borderRadius: '6px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: isActive ? '#d97706' : '#10b981' }}
+                            >
+                              {isActive ? <FaEyeSlash /> : <FaEye />}
+                            </button>
+                            <button 
+                              type="button"
+                              onClick={() => handleDelete(item.id)} 
+                              title="Sil"
+                              style={{ background: '#fef2f2', border: 'none', borderRadius: '6px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#ef4444' }}
+                            >
+                              <FaTrash />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -654,7 +828,7 @@ const DailyAttendanceList = () => {
             {filteredRecords.length === 0 && (
               <tr>
                 <td colSpan="8" style={{ textAlign: 'center', padding: '3rem', color: '#94a3b8' }}>
-                  Kayıtlı günlük yoklama verisi bulunamadı.
+                  {loading ? 'Yükleniyor...' : 'Kayıtlı günlük yoklama verisi bulunamadı.'}
                 </td>
               </tr>
             )}
@@ -667,3 +841,4 @@ const DailyAttendanceList = () => {
 };
 
 export default DailyAttendanceList;
+```[cite: 12]
