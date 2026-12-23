@@ -841,4 +841,3 @@ const DailyAttendanceList = () => {
 };
 
 export default DailyAttendanceList;
-```[cite: 12]
