@@ -581,22 +581,51 @@ const ExamAttendanceLists = () => {
   const totalDoorStudentsCount = Object.values(groupedByClassroom).reduce((acc, list) => acc + list.length, 0);
   const isDataConsistent = totalRoomStudentsCount === totalDoorStudentsCount && unmatchedCount === 0;
 
-  // SOYADA GÖRE SIRALAMA
-  const getSortedBySurname = () => {
-    return [...assignments].sort((a, b) => {
-      const detA = getStudentDetails(a);
-      const detB = getStudentDetails(b);
-      return detA.surnameFirstFormat.localeCompare(detB.surnameFirstFormat, 'tr', { sensitivity: 'base' });
+  // YENİ ÖZELLİK: Soyad ve İsim sıralı listeleri sınıf seviyesine göre ayrı gruplama
+  const getGroupedSortedByGrade = (sortMode) => {
+    const groups = {};
+    assignments.forEach(st => {
+      const det = getStudentDetails(st);
+      const gradeKey = String(det.grade || '').replace('.', '').trim() || 'Diğer';
+      if (!groups[gradeKey]) groups[gradeKey] = [];
+      groups[gradeKey].push({ st, det });
+    });
+
+    const sortedKeys = Object.keys(groups).sort((a, b) => {
+      if (a === 'Diğer') return 1;
+      if (b === 'Diğer') return -1;
+      const numA = parseInt(a, 10);
+      const numB = parseInt(b, 10);
+      if (!isNaN(numA) && !isNaN(numB) && numA !== numB) return numA - numB;
+      return a.localeCompare(b, 'tr', { numeric: true });
+    });
+
+    return sortedKeys.map(gradeKey => {
+      const sortedStudents = [...groups[gradeKey]]
+        .sort((a, b) => {
+          if (sortMode === 'surname') {
+            return a.det.surnameFirstFormat.localeCompare(b.det.surnameFirstFormat, 'tr', { sensitivity: 'base' });
+          }
+          return a.det.nameFirstFormat.localeCompare(b.det.nameFirstFormat, 'tr', { sensitivity: 'base' });
+        })
+        .map(item => item.st);
+
+      return {
+        gradeKey,
+        gradeLabel: gradeKey === 'Diğer' ? 'Diğer Sınıflar' : `${gradeKey}. Sınıf`,
+        students: sortedStudents
+      };
     });
   };
 
-  // İSME GÖRE SIRALAMA
+  // SOYADA GÖRE SIRALAMA (geriye dönük uyumluluk için korundu)
+  const getSortedBySurname = () => {
+    return getGroupedSortedByGrade('surname').flatMap(g => g.students);
+  };
+
+  // İSME GÖRE SIRALAMA (geriye dönük uyumluluk için korundu)
   const getSortedByName = () => {
-    return [...assignments].sort((a, b) => {
-      const detA = getStudentDetails(a);
-      const detB = getStudentDetails(b);
-      return detA.nameFirstFormat.localeCompare(detB.nameFirstFormat, 'tr', { sensitivity: 'base' });
-    });
+    return getGroupedSortedByGrade('name').flatMap(g => g.students);
   };
 
   const exportToExcel = (type) => {
@@ -662,34 +691,40 @@ const ExamAttendanceLists = () => {
         });
       });
     } else if (type === 'surname') {
-      fileNameSuffix = 'Soyad_Sirali_Liste';
-      dataToExport = getSortedBySurname().map((st, index) => {
-        const det = getStudentDetails(st);
-        const item = {
-          'Sıra No': index + 1,
-          'Öğrenci Soyadı, Adı': det.surnameFirstFormat,
-          'Öğrenci No': det.studentNo,
-          'Sınıf/Şube': `${det.grade}-${det.className}`
-        };
-        if (isTcLoaded) item['TC Kimlik No'] = getStudentTc(st, det);
-        item['Salon Adı'] = formatRoomDisplay(st);
-        item['Masa Sıra No'] = st.seatNumber || st.seat_number || '';
-        return item;
+      fileNameSuffix = 'Soyad_Sirali_Liste_Sinif_Bazli';
+      getGroupedSortedByGrade('surname').forEach(grp => {
+        grp.students.forEach((st, index) => {
+          const det = getStudentDetails(st);
+          const item = {
+            'Sınıf Seviyesi': grp.gradeLabel,
+            'Sıra No': index + 1,
+            'Öğrenci Soyadı, Adı': det.surnameFirstFormat,
+            'Öğrenci No': det.studentNo,
+            'Sınıf/Şube': `${det.grade}-${det.className}`
+          };
+          if (isTcLoaded) item['TC Kimlik No'] = getStudentTc(st, det);
+          item['Salon Adı'] = formatRoomDisplay(st);
+          item['Masa Sıra No'] = st.seatNumber || st.seat_number || '';
+          dataToExport.push(item);
+        });
       });
     } else if (type === 'name') {
-      fileNameSuffix = 'Isim_Sirali_Liste';
-      dataToExport = getSortedByName().map((st, index) => {
-        const det = getStudentDetails(st);
-        const item = {
-          'Sıra No': index + 1,
-          'Öğrenci Adı Soyadı': det.nameFirstFormat,
-          'Öğrenci No': det.studentNo,
-          'Sınıf/Şube': `${det.grade}-${det.className}`
-        };
-        if (isTcLoaded) item['TC Kimlik No'] = getStudentTc(st, det);
-        item['Salon Adı'] = formatRoomDisplay(st);
-        item['Masa Sıra No'] = st.seatNumber || st.seat_number || '';
-        return item;
+      fileNameSuffix = 'Isim_Sirali_Liste_Sinif_Bazli';
+      getGroupedSortedByGrade('name').forEach(grp => {
+        grp.students.forEach((st, index) => {
+          const det = getStudentDetails(st);
+          const item = {
+            'Sınıf Seviyesi': grp.gradeLabel,
+            'Sıra No': index + 1,
+            'Öğrenci Adı Soyadı': det.nameFirstFormat,
+            'Öğrenci No': det.studentNo,
+            'Sınıf/Şube': `${det.grade}-${det.className}`
+          };
+          if (isTcLoaded) item['TC Kimlik No'] = getStudentTc(st, det);
+          item['Salon Adı'] = formatRoomDisplay(st);
+          item['Masa Sıra No'] = st.seatNumber || st.seat_number || '';
+          dataToExport.push(item);
+        });
       });
     }
 
@@ -698,6 +733,9 @@ const ExamAttendanceLists = () => {
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Liste');
     XLSX.writeFile(workbook, `${selectedExam.title}_${fileNameSuffix}.xlsx`);
   };
+
+  const surnameGradeGroups = getGroupedSortedByGrade('surname');
+  const nameGradeGroups = getGroupedSortedByGrade('name');
 
   return (
     <div className="lists-container" style={{ padding: '1.5rem', maxWidth: '1400px', margin: '0 auto', fontFamily: 'Segoe UI, Tahoma, Geneva, Verdana, sans-serif' }}>
@@ -733,6 +771,10 @@ const ExamAttendanceLists = () => {
             padding-bottom: 0 !important;
             height: 98vh !important;
             box-sizing: border-box !important;
+          }
+          .page-break:last-child {
+            page-break-after: auto !important;
+            break-after: auto !important;
           }
           table {
             width: 100% !important;
@@ -1291,7 +1333,6 @@ const ExamAttendanceLists = () => {
                     </table>
 
                     <div style={{ marginTop: '0.35rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                      {/* 1. Satır: Sınıf Seviyesi / Şube ve Akademik Alan Özetleri */}
                       {isMultiGradeRoom ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '8pt', fontWeight: 'bold' }}>
                           {sortedGradeKeys.map(gKey => {
@@ -1323,7 +1364,6 @@ const ExamAttendanceLists = () => {
                                 <span style={{ background: '#e2e8f0', padding: '0.08rem 0.35rem', borderRadius: '3px' }}>
                                   {gKey} = {gData.total}
                                 </span>
-                               
                                 {gClasses && (
                                   <>
                                     <span style={{ color: '#94a3b8' }}>|</span>
@@ -1364,7 +1404,6 @@ const ExamAttendanceLists = () => {
                         </div>
                       )}
 
-                      {/* 2. Satır: Yabancı Dil / İngilizce Seviye Özetleri (sadece > 0 olanlar) */}
                       {(showEnglishBreakdown || showSecondLangBreakdown) && (
                         <div style={{ display: 'flex', gap: '0.4rem', fontSize: '8pt', fontWeight: 'bold', flexWrap: 'wrap', alignItems: 'center' }}>
                           {showEnglishBreakdown && totalCore > 0 && (
@@ -1490,99 +1529,107 @@ const ExamAttendanceLists = () => {
             </div>
           )}
 
-          {/* 3. SOYAD SIRALI ÖĞRENCİ LİSTESİ SEKME BÖLÜMÜ */}
+          {/* 3. SOYAD SIRALI ÖĞRENCİ LİSTESİ (HER SINIF SEVİYESİ AYRI PANO) */}
           {activeTab === 'surname' && (
-            <div className="print-card page-break" style={{ background: '#fff', border: '1px solid #cbd5e1', padding: '1.2rem', borderRadius: '6px' }}>
-              <div style={{ border: '2px solid #000', padding: '0.6rem', textAlign: 'center', marginBottom: '1rem', background: '#fafafa' }}>
-                <h1 style={{ margin: '0 0 0.3rem 0', fontSize: '13pt', fontWeight: 'bold', textTransform: 'uppercase' }}>
-                  {selectedExam.title} - SOYAD SIRALI ÖĞRENCİ LİSTESİ
-                </h1>
-                <div style={{ fontSize: '9.5pt', fontWeight: 'bold', borderTop: '1px solid #000', paddingTop: '0.3rem', marginTop: '0.3rem' }}>
-                  TARİH: {selectedExam.date} &nbsp;|&nbsp; SINIF SEVİYESİ: {getGradeSummary(assignments)}
-                </div>
-              </div>
+            <div>
+              {surnameGradeGroups.map((grp) => (
+                <div key={grp.gradeKey} className="print-card page-break" style={{ background: '#fff', border: '1px solid #cbd5e1', padding: '1.2rem', marginBottom: '2rem', borderRadius: '6px' }}>
+                  <div style={{ border: '2px solid #000', padding: '0.6rem', textAlign: 'center', marginBottom: '1rem', background: '#fafafa' }}>
+                    <h1 style={{ margin: '0 0 0.3rem 0', fontSize: '13pt', fontWeight: 'bold', textTransform: 'uppercase' }}>
+                      {selectedExam.title} - {grp.gradeLabel.toUpperCase()} SOYAD SIRALI ÖĞRENCİ LİSTESİ
+                    </h1>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 'bold', borderTop: '1px solid #000', paddingTop: '0.3rem', marginTop: '0.3rem' }}>
+                      TARİH: {selectedExam.date} &nbsp;|&nbsp; SINIF SEVİYESİ: {grp.gradeLabel} &nbsp;|&nbsp; ÖĞRENCİ SAYISI: {grp.students.length}
+                    </div>
+                  </div>
 
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-                <thead>
-                  <tr style={{ background: '#eee' }}>
-                    <th style={{ width: '6%', textAlign: 'center' }}>SIRA</th>
-                    <th>ÖĞRENCİ SOYADI, ADI</th>
-                    {isTcLoaded && (
-                      <th style={{ width: '15%', textAlign: 'center' }}>TC KİMLİK NO</th>
-                    )}
-                    <th style={{ width: '14%', textAlign: 'center' }}>SINIF / ŞUBE</th>
-                    <th style={{ width: '24%', textAlign: 'center' }}>SINAV SALONU</th>
-                    <th style={{ width: '10%', textAlign: 'center' }}>MASA SIRA NO</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {getSortedBySurname().map((st, idx) => {
-                    const det = getStudentDetails(st);
-                    const roomDisplay = formatRoomDisplay(st);
-
-                    return (
-                      <tr key={st.studentId || st.id || idx}>
-                        <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{idx + 1}</td>
-                        <td style={{ fontWeight: 'bold' }}>{det.surnameFirstFormat}</td>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ background: '#eee' }}>
+                        <th style={{ width: '6%', textAlign: 'center' }}>SIRA</th>
+                        <th>ÖĞRENCİ SOYADI, ADI</th>
                         {isTcLoaded && (
-                          <td style={{ textAlign: 'center', fontFamily: 'monospace', fontSize: '8.5pt' }}>{getStudentTc(st, det) || '-'}</td>
+                          <th style={{ width: '15%', textAlign: 'center' }}>TC KİMLİK NO</th>
                         )}
-                        <td style={{ textAlign: 'center' }}>{det.grade}-{det.className}</td>
-                        <td style={{ textAlign: 'center', fontWeight: '500' }}>{roomDisplay}</td>
-                        <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{st.seatNumber || st.seat_number || '-'}</td>
+                        <th style={{ width: '14%', textAlign: 'center' }}>SINIF / ŞUBE</th>
+                        <th style={{ width: '24%', textAlign: 'center' }}>SINAV SALONU</th>
+                        <th style={{ width: '10%', textAlign: 'center' }}>MASA SIRA NO</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    </thead>
+                    <tbody>
+                      {grp.students.map((st, idx) => {
+                        const det = getStudentDetails(st);
+                        const roomDisplay = formatRoomDisplay(st);
+
+                        return (
+                          <tr key={st.studentId || st.id || idx}>
+                            <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{idx + 1}</td>
+                            <td style={{ fontWeight: 'bold' }}>{det.surnameFirstFormat}</td>
+                            {isTcLoaded && (
+                              <td style={{ textAlign: 'center', fontFamily: 'monospace', fontSize: '8.5pt' }}>{getStudentTc(st, det) || '-'}</td>
+                            )}
+                            <td style={{ textAlign: 'center' }}>{det.grade}-{det.className}</td>
+                            <td style={{ textAlign: 'center', fontWeight: '500' }}>{roomDisplay}</td>
+                            <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{st.seatNumber || st.seat_number || '-'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
             </div>
           )}
 
-          {/* 4. İSİM SIRALI ÖĞRENCİ LİSTESİ SEKME BÖLÜMÜ */}
+          {/* 4. İSİM SIRALI ÖĞRENCİ LİSTESİ (HER SINIF SEVİYESİ AYRI PANO) */}
           {activeTab === 'name' && (
-            <div className="print-card page-break" style={{ background: '#fff', border: '1px solid #cbd5e1', padding: '1.2rem', borderRadius: '6px' }}>
-              <div style={{ border: '2px solid #000', padding: '0.6rem', textAlign: 'center', marginBottom: '1rem', background: '#fafafa' }}>
-                <h1 style={{ margin: '0 0 0.3rem 0', fontSize: '13pt', fontWeight: 'bold', textTransform: 'uppercase' }}>
-                  {selectedExam.title} - İSİM SIRALI ÖĞRENCİ LİSTESİ
-                </h1>
-                <div style={{ fontSize: '9.5pt', fontWeight: 'bold', borderTop: '1px solid #000', paddingTop: '0.3rem', marginTop: '0.3rem' }}>
-                  TARİH: {selectedExam.date} &nbsp;|&nbsp; SINIF SEVİYESİ: {getGradeSummary(assignments)}
-                </div>
-              </div>
+            <div>
+              {nameGradeGroups.map((grp) => (
+                <div key={grp.gradeKey} className="print-card page-break" style={{ background: '#fff', border: '1px solid #cbd5e1', padding: '1.2rem', marginBottom: '2rem', borderRadius: '6px' }}>
+                  <div style={{ border: '2px solid #000', padding: '0.6rem', textAlign: 'center', marginBottom: '1rem', background: '#fafafa' }}>
+                    <h1 style={{ margin: '0 0 0.3rem 0', fontSize: '13pt', fontWeight: 'bold', textTransform: 'uppercase' }}>
+                      {selectedExam.title} - {grp.gradeLabel.toUpperCase()} İSİM SIRALI ÖĞRENCİ LİSTESİ
+                    </h1>
+                    <div style={{ fontSize: '9.5pt', fontWeight: 'bold', borderTop: '1px solid #000', paddingTop: '0.3rem', marginTop: '0.3rem' }}>
+                      TARİH: {selectedExam.date} &nbsp;|&nbsp; SINIF SEVİYESİ: {grp.gradeLabel} &nbsp;|&nbsp; ÖĞRENCİ SAYISI: {grp.students.length}
+                    </div>
+                  </div>
 
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-                <thead>
-                  <tr style={{ background: '#eee' }}>
-                    <th style={{ width: '6%', textAlign: 'center' }}>SIRA</th>
-                    <th>ÖĞRENCİ ADI SOYADI</th>
-                    {isTcLoaded && (
-                      <th style={{ width: '15%', textAlign: 'center' }}>TC KİMLİK NO</th>
-                    )}
-                    <th style={{ width: '14%', textAlign: 'center' }}>SINIF / ŞUBE</th>
-                    <th style={{ width: '24%', textAlign: 'center' }}>SINAV SALONU</th>
-                    <th style={{ width: '10%', textAlign: 'center' }}>MASA SIRA NO</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {getSortedByName().map((st, idx) => {
-                    const det = getStudentDetails(st);
-                    const roomDisplay = formatRoomDisplay(st);
-
-                    return (
-                      <tr key={st.studentId || st.id || idx}>
-                        <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{idx + 1}</td>
-                        <td style={{ fontWeight: 'bold' }}>{det.nameFirstFormat}</td>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ background: '#eee' }}>
+                        <th style={{ width: '6%', textAlign: 'center' }}>SIRA</th>
+                        <th>ÖĞRENCİ ADI SOYADI</th>
                         {isTcLoaded && (
-                          <td style={{ textAlign: 'center', fontFamily: 'monospace', fontSize: '8.5pt' }}>{getStudentTc(st, det) || '-'}</td>
+                          <th style={{ width: '15%', textAlign: 'center' }}>TC KİMLİK NO</th>
                         )}
-                        <td style={{ textAlign: 'center' }}>{det.grade}-{det.className}</td>
-                        <td style={{ textAlign: 'center', fontWeight: '500' }}>{roomDisplay}</td>
-                        <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{st.seatNumber || st.seat_number || '-'}</td>
+                        <th style={{ width: '14%', textAlign: 'center' }}>SINIF / ŞUBE</th>
+                        <th style={{ width: '24%', textAlign: 'center' }}>SINAV SALONU</th>
+                        <th style={{ width: '10%', textAlign: 'center' }}>MASA SIRA NO</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    </thead>
+                    <tbody>
+                      {grp.students.map((st, idx) => {
+                        const det = getStudentDetails(st);
+                        const roomDisplay = formatRoomDisplay(st);
+
+                        return (
+                          <tr key={st.studentId || st.id || idx}>
+                            <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{idx + 1}</td>
+                            <td style={{ fontWeight: 'bold' }}>{det.nameFirstFormat}</td>
+                            {isTcLoaded && (
+                              <td style={{ textAlign: 'center', fontFamily: 'monospace', fontSize: '8.5pt' }}>{getStudentTc(st, det) || '-'}</td>
+                            )}
+                            <td style={{ textAlign: 'center' }}>{det.grade}-{det.className}</td>
+                            <td style={{ textAlign: 'center', fontWeight: '500' }}>{roomDisplay}</td>
+                            <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{st.seatNumber || st.seat_number || '-'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
             </div>
           )}
         </div>
