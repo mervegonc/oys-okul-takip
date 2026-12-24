@@ -37,6 +37,9 @@ const ExamAttendanceLists = () => {
   // Salon Yoklama Listesi Düzenlenebilir Başlık State'i
   const [customHeaderTitles, setCustomHeaderTitles] = useState({});
 
+  // Soyad sıralı listede sınıf bazlı ayrı yazdırma state'i
+  const [surnamePrintGrade, setSurnamePrintGrade] = useState('all');
+
   useEffect(() => {
     fetchExams();
     fetchRooms();
@@ -52,8 +55,15 @@ const ExamAttendanceLists = () => {
       setIsTcLoaded(false);
       setLoadedFileName('');
       setCustomHeaderTitles({});
+      setSurnamePrintGrade('all');
     }
   }, [selectedExam]);
+
+  useEffect(() => {
+    const resetPrintFilter = () => setSurnamePrintGrade('all');
+    window.addEventListener('afterprint', resetPrintFilter);
+    return () => window.removeEventListener('afterprint', resetPrintFilter);
+  }, []);
 
   const fetchConflictGroupsData = async () => {
     try {
@@ -408,6 +418,13 @@ const ExamAttendanceLists = () => {
     window.print();
   };
 
+  const handlePrintGrade = (gradeKey) => {
+    setSurnamePrintGrade(gradeKey);
+    setTimeout(() => {
+      window.print();
+    }, 60);
+  };
+
   const formatTrack = (track) => {
     if (!track) return '-';
     const tr = String(track).trim().toLowerCase();
@@ -581,7 +598,7 @@ const ExamAttendanceLists = () => {
   const totalDoorStudentsCount = Object.values(groupedByClassroom).reduce((acc, list) => acc + list.length, 0);
   const isDataConsistent = totalRoomStudentsCount === totalDoorStudentsCount && unmatchedCount === 0;
 
-  // YENİ ÖZELLİK: Soyad ve İsim sıralı listeleri sınıf seviyesine göre ayrı gruplama
+  // Soyad ve İsim sıralı listeleri sınıf seviyesine göre ayrı gruplama
   const getGroupedSortedByGrade = (sortMode) => {
     const groups = {};
     assignments.forEach(st => {
@@ -736,81 +753,92 @@ const ExamAttendanceLists = () => {
 
   const surnameGradeGroups = getGroupedSortedByGrade('surname');
   const nameGradeGroups = getGroupedSortedByGrade('name');
+  const visibleSurnameGroups = surnameGradeGroups.filter(
+    grp => surnamePrintGrade === 'all' || grp.gradeKey === surnamePrintGrade
+  );
 
   return (
     <div className="lists-container" style={{ padding: '1.5rem', maxWidth: '1400px', margin: '0 auto', fontFamily: 'Segoe UI, Tahoma, Geneva, Verdana, sans-serif' }}>
 
       <style>{`
-       @media print {
-  body * {
-    visibility: hidden;
-  }
-  .print-area, .print-area * {
-    visibility: visible !important;
-  }
-  .print-area {
-    position: static !important;
-    width: 100% !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    overflow: visible !important;
-  }
-  @page {
-    size: A4 portrait;
-    margin: 7mm;
-  }
-  .no-print {
-    display: none !important;
-  }
-  .print-card {
-    break-inside: auto !important;
-    page-break-inside: auto !important;
-    margin-bottom: 0 !important;
-    border: none !important;
-    padding: 0 !important;
-  }
-  .page-break {
-    page-break-after: always !important;
-    break-after: page !important;
-  }
-  .page-break:last-child {
-    page-break-after: auto !important;
-    break-after: auto !important;
-  }
-  table {
-    width: 100% !important;
-    border-collapse: collapse !important;
-  }
-  thead {
-    display: table-header-group !important;
-  }
-  tr {
-    break-inside: avoid !important;
-    page-break-inside: avoid !important;
-  }
-  th, td {
-    border: 1px solid #000 !important;
-    padding: 3.5px 5px !important;
-    font-size: 8.5pt !important;
-    color: #000 !important;
-    line-height: 1.2 !important;
-  }
-  th {
-    background-color: #eee !important;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-  input, .editable-title-input {
-    border: none !important;
-    background: transparent !important;
-    outline: none !important;
-  }
-  .ea-highlight {
-    background-color: #e2e8f0 !important;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-}
+        @media print {
+          html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+          }
+          body * {
+            visibility: hidden;
+          }
+          .print-area, .print-area * {
+            visibility: visible !important;
+          }
+          .print-area {
+            position: absolute !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+          }
+          @page {
+            size: A4 portrait;
+            margin: 7mm;
+          }
+          .no-print, .no-print * {
+            display: none !important;
+            visibility: hidden !important;
+          }
+          .print-card {
+            break-inside: auto !important;
+            page-break-inside: auto !important;
+            margin-bottom: 0 !important;
+            border: none !important;
+            padding: 0 !important;
+          }
+          .page-break {
+            page-break-after: always !important;
+            break-after: page !important;
+          }
+          .page-break:last-child {
+            page-break-after: auto !important;
+            break-after: auto !important;
+          }
+          table {
+            width: 100% !important;
+            border-collapse: collapse !important;
+          }
+          thead {
+            display: table-header-group !important;
+          }
+          tr {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+          }
+          th, td {
+            border: 1px solid #000 !important;
+            padding: 3.5px 5px !important;
+            font-size: 8.5pt !important;
+            color: #000 !important;
+            line-height: 1.2 !important;
+          }
+          th {
+            background-color: #eee !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          input, .editable-title-input {
+            border: none !important;
+            background: transparent !important;
+            outline: none !important;
+          }
+          .ea-highlight {
+            background-color: #e2e8f0 !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+        }
       `}</style>
 
       <div className="no-print">
@@ -1528,10 +1556,62 @@ const ExamAttendanceLists = () => {
             </div>
           )}
 
-          {/* 3. SOYAD SIRALI ÖĞRENCİ LİSTESİ (HER SINIF SEVİYESİ AYRI PANO) */}
+          {/* 3. SOYAD SIRALI ÖĞRENCİ LİSTESİ (HER SINIF SEVİYESİ AYRI PANO + AYRI YAZDIRMA) */}
           {activeTab === 'surname' && (
             <div>
-              {surnameGradeGroups.map((grp) => (
+              <div
+                className="no-print"
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem',
+                  alignItems: 'center',
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  padding: '0.7rem 1rem',
+                  borderRadius: '6px',
+                  marginBottom: '1rem'
+                }}
+              >
+                <span style={{ fontWeight: 'bold', fontSize: '0.85rem', color: '#1e293b' }}>
+                  Sınıf Bazlı Ayrı Yazdır:
+                </span>
+                <button
+                  onClick={() => handlePrintGrade('all')}
+                  style={{
+                    padding: '0.35rem 0.75rem',
+                    background: surnamePrintGrade === 'all' ? '#0f172a' : '#475569',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                    fontSize: '0.82rem',
+                    fontWeight: 'bold'
+                  }}
+                >
+                  🖨️ Tüm Sınıflar
+                </button>
+                {surnameGradeGroups.map((grp) => (
+                  <button
+                    key={grp.gradeKey}
+                    onClick={() => handlePrintGrade(grp.gradeKey)}
+                    style={{
+                      padding: '0.35rem 0.75rem',
+                      background: '#2563eb',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: '4px',
+                      cursor: 'pointer',
+                      fontSize: '0.82rem',
+                      fontWeight: 'bold'
+                    }}
+                  >
+                    🖨️ {grp.gradeLabel} ({grp.students.length})
+                  </button>
+                ))}
+              </div>
+
+              {visibleSurnameGroups.map((grp) => (
                 <div key={grp.gradeKey} className="print-card page-break" style={{ background: '#fff', border: '1px solid #cbd5e1', padding: '1.2rem', marginBottom: '2rem', borderRadius: '6px' }}>
                   <div style={{ border: '2px solid #000', padding: '0.6rem', textAlign: 'center', marginBottom: '1rem', background: '#fafafa' }}>
                     <h1 style={{ margin: '0 0 0.3rem 0', fontSize: '13pt', fontWeight: 'bold', textTransform: 'uppercase' }}>
