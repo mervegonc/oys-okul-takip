@@ -741,77 +741,76 @@ const ExamAttendanceLists = () => {
     <div className="lists-container" style={{ padding: '1.5rem', maxWidth: '1400px', margin: '0 auto', fontFamily: 'Segoe UI, Tahoma, Geneva, Verdana, sans-serif' }}>
 
       <style>{`
-        @media print {
-          body * {
-            visibility: hidden;
-          }
-          .print-area, .print-area * {
-            visibility: visible !important;
-          }
-          .print-area {
-            position: absolute !important;
-            left: 0 !important;
-            top: 0 !important;
-            width: 100% !important;
-            margin: 0 !important;
-            padding: 0 !important;
-          }
-          @page {
-            size: A4 portrait;
-            margin: 7mm;
-          }
-          .no-print {
-            display: none !important;
-          }
-          .page-break {
-            page-break-after: always !important;
-            break-after: page !important;
-            display: block !important;
-            margin-bottom: 0 !important;
-            padding-bottom: 0 !important;
-            height: 98vh !important;
-            box-sizing: border-box !important;
-          }
-          .page-break:last-child {
-            page-break-after: auto !important;
-            break-after: auto !important;
-          }
-          table {
-            width: 100% !important;
-            border-collapse: collapse !important;
-          }
-          th, td {
-            border: 1px solid #000 !important;
-            padding: 4px 6px !important;
-            font-size: 9pt !important;
-            color: #000 !important;
-            line-height: 1.25 !important;
-          }
-          th {
-            background-color: #eee !important;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-          }
-          input {
-            border: none !important;
-            background: transparent !important;
-          }
-          .editable-title-input {
-            border: none !important;
-            background: transparent !important;
-            text-align: center !important;
-            width: 100% !important;
-            font-weight: bold !important;
-            font-size: 12pt !important;
-            font-family: inherit !important;
-            outline: none !important;
-          }
-          .ea-highlight {
-            background-color: #e2e8f0 !important;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-          }
-        }
+       @media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-area, .print-area * {
+    visibility: visible !important;
+  }
+  .print-area {
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  @page {
+    size: A4 portrait;
+    margin: 7mm;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-card {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+    margin-bottom: 0 !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+  .page-break {
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+  .page-break:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+  thead {
+    display: table-header-group !important;
+  }
+  tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  th, td {
+    border: 1px solid #000 !important;
+    padding: 3.5px 5px !important;
+    font-size: 8.5pt !important;
+    color: #000 !important;
+    line-height: 1.2 !important;
+  }
+  th {
+    background-color: #eee !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  input, .editable-title-input {
+    border: none !important;
+    background: transparent !important;
+    outline: none !important;
+  }
+  .ea-highlight {
+    background-color: #e2e8f0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
       `}</style>
 
       <div className="no-print">
