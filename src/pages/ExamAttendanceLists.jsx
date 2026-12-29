@@ -1245,7 +1245,7 @@ const ExamAttendanceLists = () => {
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', fontSize: '9pt', fontWeight: 'bold' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', width: '60%' }}>
-                        <span>GÖZETMEN ADI SOYADI: </span>
+                        <span>GÖZETMEN: </span>
                         <input
                           type="text"
                           list={`invigilator-list-${roomName}`}
