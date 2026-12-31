@@ -378,17 +378,22 @@ const SeatingDistribution = () => {
           });
         }
       } else if (examMode === 'lise_akademik' || examMode === 'ortaokul_akademik') {
+        const isLiseAkademik = examMode === 'lise_akademik';
+
         for (const group of groups) {
           const groupStudents = students.filter(s => group.classes.includes(`${s.grade}-${s.class}`));
           if (groupStudents.length === 0) throw new Error(`"${group.name}" grubunda seçilen şubelerde öğrenci bulunamadı!`);
 
           const groupRooms = rooms
             .filter(r => group.roomIds.includes(r.id))
-            .map(r => ({
-              ...r,
-              totalCap: Math.min(24, Number(r.capacity || 24) + Number(r.extra_seats_added || r.extraSeatsAdded || 0)),
-              seats: []
-            }));
+            .map(r => {
+              const rawCap = Number(r.capacity || 24) + Number(r.extra_seats_added || r.extraSeatsAdded || 0);
+              return {
+                ...r,
+                totalCap: isLiseAkademik ? rawCap : Math.min(24, rawCap),
+                seats: []
+              };
+            });
 
           if (groupRooms.length === 0) throw new Error(`"${group.name}" için salon seçilmedi.`);
 
@@ -396,16 +401,31 @@ const SeatingDistribution = () => {
           const totalCapacity = groupRooms.reduce((sum, r) => sum + r.totalCap, 0);
 
           if (totalCapacity < totalGroupStudents) {
-            throw new Error(`"${group.name}" grubundaki öğrenci sayısı salon kapasitesini aşıyor!`);
+            throw new Error(`"${group.name}" grubundaki öğrenci sayısı (${totalGroupStudents}) salon kapasitesini (${totalCapacity}) aşıyor!`);
           }
 
-          const numRooms = groupRooms.length;
-          const baseQuota = Math.floor(totalGroupStudents / numRooms);
-          const remainder = totalGroupStudents % numRooms;
-
-          groupRooms.forEach((room, idx) => {
-            room.targetQuota = baseQuota + (idx < remainder ? 1 : 0);
+          // Homojen kota hesabı: salonun kendi max kapasitesini (totalCap) aşmadan dengeli dağıtım
+          groupRooms.forEach(room => {
+            room.targetQuota = 0;
           });
+
+          let remainingToAssign = totalGroupStudents;
+          while (remainingToAssign > 0) {
+            let assignedInRound = false;
+            const eligibleRooms = groupRooms
+              .filter(r => r.targetQuota < r.totalCap)
+              .sort((a, b) => a.targetQuota - b.targetQuota || b.totalCap - a.totalCap);
+
+            if (eligibleRooms.length === 0) break;
+
+            for (const room of eligibleRooms) {
+              if (remainingToAssign <= 0) break;
+              room.targetQuota += 1;
+              remainingToAssign -= 1;
+              assignedInRound = true;
+            }
+            if (!assignedInRound) break;
+          }
 
           const classQueues = {};
           group.classes.forEach(cls => {
@@ -1159,10 +1179,13 @@ const SeatingDistribution = () => {
                 </div>
 
                 <div>
-                  <small style={{ fontWeight: 'bold' }}>Salonlar (Max 24):</small>
+                  <small style={{ fontWeight: 'bold' }}>
+                    {examMode === 'lise_akademik' ? 'Salonlar (Salon Kapasitesine Göre):' : 'Salonlar (Max 24):'}
+                  </small>
                   <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.3rem' }}>
                     {rooms.map(room => {
-                      const totalCap = Math.min(24, Number(room.capacity || 24) + Number(room.extra_seats_added || room.extraSeatsAdded || 0));
+                      const rawCap = Number(room.capacity || 24) + Number(room.extra_seats_added || room.extraSeatsAdded || 0);
+                      const totalCap = examMode === 'lise_akademik' ? rawCap : Math.min(24, rawCap);
                       return (
                         <button
                           key={room.id}
